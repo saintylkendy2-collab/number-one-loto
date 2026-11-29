@@ -4872,24 +4872,6 @@ return code + "\\n" + lines.join("\\n") + "\\n" + code;
 
 }
 
-resetAfterSend()
-
-function resetAfterSend(){
-localStorage.setItem("selectedLoteries_" + sellerId, JSON.stringify(selectedLoteries));
- jeux = [];
- numero = "";
- montant = "";
- cursorNumero = 0;
- cursorMontant = 0;
-
- currentTicketRequestId = null;
-
- activeField = "numero";
-
- renderJeux();
- updateFields();
-}
-
 const pendingTicketKey = "pendingTicket_" + sellerId;
 
 function resetAfterSend(){

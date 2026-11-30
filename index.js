@@ -4898,14 +4898,9 @@ async function saveCurrentTicket(channel){
   try {
     const saved = localStorage.getItem(pendingTicketKey);
 
-    if (saved) {
-      demande = JSON.parse(saved);
-
-      if (JSON.stringify(demande.jeux) !== JSON.stringify(buildPayloadGames())) {
-        alert("Gen yon vant ki poko konfime. Rechaje paj la pou reprann li.");
-        return null;
-      }
-    } else {
+   if (saved) {
+  demande = JSON.parse(saved);
+} else {
       if (!jeux.length) {
         alert("Pa gen jwèt pou voye.");
         return null;

@@ -639,15 +639,6 @@ deviceKeyInput.value = deviceKey;
 idInput.value = localStorage.getItem("saved_id") || "";
 passInput.value = localStorage.getItem("saved_pass") || "";
 
-if (
-!${process.env.NBL_DEVICE_ENFORCE === "1"} &&
-!new URLSearchParams(window.location.search).has("relogin") &&
-  localStorage.getItem("saved_id") &&
-  localStorage.getItem("saved_pass") &&
-  localStorage.getItem("manual_logout") !== "1"
-) {
-  window.location.replace("/dashboard?id=" + encodeURIComponent(localStorage.getItem("saved_id")));
-}
 
 form.addEventListener("submit", function () {
   localStorage.setItem("saved_id", idInput.value);
@@ -2823,7 +2814,8 @@ app.post("/upload-logo", upload.single("logo"), (req, res) => {
 app.get("/dashboard", nblDevice.guard(req => req.query.id, true), async (req, res) => {
   const sellerId = String(req.query.id || "").trim().toUpperCase();
 
-  const vendeur = await Vendor.findOne({ id: sellerId }).lean() || {};
+  const vendeur = await Vendor.findOne({ id: sellerId }).lean();
+if (!vendeur) return res.redirect(303, "/?relogin=1");
 
    const serverDateParts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",

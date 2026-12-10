@@ -17,6 +17,10 @@ const multer = require("multer");
 const app = express();
 const nblDevice = require("./nbl-device");
 
+if (!process.env.NBL_DEVICE_ENFORCE) {
+  process.env.NBL_DEVICE_ENFORCE = "1";
+}
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, "uploads/");

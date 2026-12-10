@@ -684,10 +684,39 @@ app.post("/login", async (req, res) => {
 
     if (nblDevice.managed(id)) {
   res.set("Cache-Control", "no-store");
-  return await nblDevice.login(
-    req, res, id,
-    message => res.send(loginErrorPage(message))
-  );
+ return await nblDevice.login(
+  req, res, id,
+  message => res.send(loginErrorPage(message)),
+  async deviceId => {
+    const row = buildConnectionRow(req, vendeur);
+    row.id = deviceId;
+    row.deviceKey = deviceId;
+
+    const rows = Array.isArray(vendeur.conexiones)
+      ? vendeur.conexiones
+      : [];
+
+    const existing = rows.find(c => c && c.id === deviceId);
+
+    if (existing) {
+      Object.assign(existing, {
+        ...row,
+        vinculado: existing.vinculado || row.vinculado,
+        pin: existing.pin ?? row.pin,
+        st: existing.st !== false,
+        co: existing.st !== false,
+        on: existing.st !== false
+      });
+    } else {
+      rows.push(row);
+    }
+
+    vendeur.conexiones = rows;
+    vendeur.conexion = row.last;
+    vendeur.markModified("conexiones");
+    await vendeur.save();
+  }
+);
 }
 
     if (!Array.isArray(vendeur.conexiones)) vendeur.conexiones = [];

@@ -53,7 +53,7 @@ function guard(getId, page = false) {
     } catch (err) { return next(err); }
   };
 }
-async function login(req, res, id, reject) {
+async function login(req, res, id, reject, afterLogin) {
   await init();
   const browser = browsers.has(id);
   const current = deviceId(req);
@@ -69,6 +69,9 @@ async function login(req, res, id, reject) {
     result = await bindings().updateOne({ _id: id, deviceId: current }, { $set: next });
   }
   if (!result.matchedCount && !result.upsertedCount) return reject("Aparèy sa pa otorize pou NOC sa. Voye Device ID a bay Master la.");
+  if (!browser && afterLogin) {
+  await afterLogin(current);
+}
   res.cookie(SESSION, token, { ...options, maxAge: SESSION_MS });
   return res.redirect(303, "/dashboard?id=" + encodeURIComponent(id));
 }

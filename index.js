@@ -15,6 +15,7 @@ const multer = require("multer");
 
 
 const app = express();
+const nblDevice = require("./nbl-device");
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -35,6 +36,7 @@ app.use(
 
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
+nblDevice.mount(app);
 
 mongoose.connect("mongodb+srv://numberone:numberone123@cluster0.yzqmfuc.mongodb.net/loto?retryWrites=true&w=majority")
 .then(async () => {;
@@ -617,6 +619,7 @@ text-align:center;
 <input class="input" type="password" name="password" placeholder="Mot de passe" autocomplete="current-password" required>
 <input type="hidden" name="deviceKey" id="deviceKey">
 <button class="btn" type="submit">CONNECTER</button>
+${nblDevice.deviceId(req) ? '<div class="note">DEVICE ID: <strong>' + nblDevice.deviceId(req) + '</strong></div>' : ''}
 <div class="note">Entrez votre ID vendeur et votre mot de passe</div>
 </form>
 
@@ -637,6 +640,8 @@ idInput.value = localStorage.getItem("saved_id") || "";
 passInput.value = localStorage.getItem("saved_pass") || "";
 
 if (
+!${process.env.NBL_DEVICE_ENFORCE === "1"} &&
+!new URLSearchParams(window.location.search).has("relogin") &&
   localStorage.getItem("saved_id") &&
   localStorage.getItem("saved_pass") &&
   localStorage.getItem("manual_logout") !== "1"
@@ -646,7 +651,11 @@ if (
 
 form.addEventListener("submit", function () {
   localStorage.setItem("saved_id", idInput.value);
+  if (${process.env.NBL_DEVICE_ENFORCE === "1"}) {
+  localStorage.removeItem("saved_pass");
+} else {
   localStorage.setItem("saved_pass", passInput.value);
+}
   localStorage.removeItem("manual_logout");
   deviceKeyInput.value = localStorage.getItem("device_key") || deviceKey;
 });
@@ -677,6 +686,14 @@ app.post("/login", async (req, res) => {
     if (String(vendeur.estatus || "").toLowerCase() === "bloqueado") {
       return res.send(loginErrorPage("Vandè sa bloke ✖"));
     }
+
+    if (nblDevice.managed(id)) {
+  res.set("Cache-Control", "no-store");
+  return await nblDevice.login(
+    req, res, id,
+    message => res.send(loginErrorPage(message))
+  );
+}
 
     if (!Array.isArray(vendeur.conexiones)) vendeur.conexiones = [];
 
@@ -732,8 +749,17 @@ app.post("/login", async (req, res) => {
   }
 });
 
-app.get("/logout", (req, res) => {
+app.get("/logout", async (req, res, next) => {
   const sellerId = String(req.query.id || "").trim().toUpperCase();
+
+if (nblDevice.managed(sellerId)) {
+  try {
+    return await nblDevice.logout(req, res, sellerId);
+  } catch (err) {
+    return next(err);
+  }
+}
+
   if (sellerId) {
     const vendeurs = loadVendeursForLogin();
     const vendeur = vendeurs[sellerId];
@@ -934,7 +960,7 @@ function limitForLoterie(limites, loterie, type, globalLimit){
   return Number(row[campo]);
 }
 
-app.post("/api/check-limit-game", async (req, res) => {
+app.post("/api/check-limit-game", nblDevice.guard(req => req.body.sellerId), async (req, res) => {
   try {
     const sellerId = String(req.body.sellerId || "").trim().toUpperCase();
     const type = normGameType(req.body.type);
@@ -1168,7 +1194,7 @@ app.get("/api/limites-ajustes", async (req,res)=>{
 });
 
 // GET tickets pa vendeur
-app.get("/api/vendor/:id/tickets", async (req, res) => {
+app.get("/api/vendor/:id/tickets", nblDevice.guard(req => req.params.id), async (req, res) => {
   try {
     res.set("Cache-Control", "no-store");
 
@@ -1218,7 +1244,7 @@ app.get("/api/vendor/:id/tickets", async (req, res) => {
   }
 });
 
-app.get("/api/vendor/:id/rapport", async (req, res) => {
+app.get("/api/vendor/:id/rapport", nblDevice.guard(req => req.params.id), async (req, res) => {
   try {
     const sellerId = String(req.params.id || "").trim().toUpperCase();
     const start = String(req.query.start || "").trim();
@@ -1578,7 +1604,7 @@ function buildFreeMariagesForTicket(tirages, jeux, appConfig, vendor){
 }
 
 
-app.post("/api/tickets", async (req, res) => {
+app.post("/api/tickets", nblDevice.guard(req => req.body.sellerId), async (req, res) => {
   try {
     const sellerId = String(req.body.sellerId || "").trim().toUpperCase();
     const sellerName = String(req.body.sellerName || sellerId || "VENDEUR");
@@ -2625,6 +2651,14 @@ app.post("/api/ticket-status", async (req, res) => {
       return res.status(404).json({ ok: false, message: "Ticket introuvable" });
     }
 
+    if (nblDevice.managed(ticket.vendeur) &&
+    !(await nblDevice.activeFor(req, ticket.vendeur))) {
+  return res.status(401).json({
+    ok: false,
+    message: "Konekte sou aparèy otorize a."
+  });
+}
+
     const currentStatus = normalizeStatus(ticket.status);
 
     if (status === "ANILE") {
@@ -2786,7 +2820,7 @@ app.post("/upload-logo", upload.single("logo"), (req, res) => {
 });
 
 
-app.get("/dashboard", async (req, res) => {
+app.get("/dashboard", nblDevice.guard(req => req.query.id, true), async (req, res) => {
   const sellerId = String(req.query.id || "").trim().toUpperCase();
 
   const vendeur = await Vendor.findOne({ id: sellerId }).lean() || {};
@@ -7328,6 +7362,11 @@ app.get("/print", async (req, res) => {
 
     if (!ticket) return res.status(404).send("Ticket introuvable");
 
+    if (nblDevice.managed(ticket.vendeur) &&
+    !(await nblDevice.activeFor(req, ticket.vendeur))) {
+  return res.status(401).send("Konekte sou aparèy otorize a.");
+}
+
     let vendeur = null;
     if (sellerId) vendeur = await Vendor.findOne({ id: sellerId }).lean();
 
@@ -7579,7 +7618,7 @@ text += "TOTAL: " + money(total) + " G" + NL;
   }
 });
 
-app.get("/print-report", async (req, res) => {
+app.get("/print-report", nblDevice.guard(req => req.query.sellerId), async (req, res) => {
   try {
     const sellerId = String(req.query.sellerId || "").trim().toUpperCase();
     const start = String(req.query.start || "").trim();

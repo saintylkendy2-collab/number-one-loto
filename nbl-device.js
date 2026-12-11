@@ -53,7 +53,32 @@ function guard(getId, page = false) {
     } catch (err) { return next(err); }
   };
 }
-async function login(req, res, id, reject, afterLogin) {
+
+const REMEMBER = "__Host-nbl_remember";
+const REMEMBER_MS = 30 * 24 * 60 * 60 * 1000;
+
+function rememberProof(token, password) {
+  return crypto.createHmac("sha256", token).update(password).digest("hex");
+}
+
+async function rememberedId(req) {
+  const token = cookie(req, REMEMBER);
+  if (!/^[a-f0-9]{64}$/.test(token)) return "";
+
+  const scopes = [{ browser: true, _id: { $in: [...browsers] } }];
+  const current = deviceId(req);
+  if (current) scopes.push({ browser: false, deviceId: current });
+
+  const row = await bindings().findOne({
+    rememberHash: hash(token),
+    rememberUntil: { $gt: new Date() },
+    $or: scopes
+  });
+
+  return row?._id || "";
+}
+
+async function login(req, res, id, reject, afterLogin, savedPassword) {
   await init();
   const browser = browsers.has(id);
   const current = deviceId(req);
@@ -62,13 +87,45 @@ async function login(req, res, id, reject, afterLogin) {
 }
   const token = random();
   const next = { sessionHash: hash(token), expiresAt: new Date(Date.now() + SESSION_MS), browser };
-  let result;
-  if (browser) {
-    result = await bindings().updateOne({ _id: id }, { $set: next }, { upsert: true });
-  } else {
-    result = await bindings().updateOne({ _id: id, deviceId: current }, { $set: next });
+   const remember = req.body.rememberLogin === "1";
+  const resume = remember && !String(req.body.password || "").trim();
+  const filter = browser ? { _id: id } : { _id: id, deviceId: current };
+
+  if (resume) {
+    const old = cookie(req, REMEMBER);
+    if (!savedPassword || !/^[a-f0-9]{64}$/.test(old)) {
+      return reject("Antre modpas ou ankò.");
+    }
+    filter.browser = browser;
+    filter.rememberHash = hash(old);
+    filter.rememberProof = rememberProof(old, savedPassword);
+    filter.rememberUntil = { $gt: new Date() };
   }
-  if (!result.matchedCount && !result.upsertedCount) return reject("Aparèy sa pa otorize pou NOC sa. Voye Device ID a bay Master la.");
+
+  const key = remember && savedPassword ? random() : "";
+  const update = { $set: next };
+  if (key) {
+    next.rememberHash = hash(key);
+    next.rememberProof = rememberProof(key, savedPassword);
+    next.rememberUntil = new Date(Date.now() + REMEMBER_MS);
+  } else {
+    update.$unset = { rememberHash: "", rememberProof: "", rememberUntil: "" };
+  }
+
+  const result = await bindings().updateOne(filter, update, {
+    upsert: browser && !resume
+  });
+
+  if (!result.matchedCount && !result.upsertedCount) {
+    if (resume) {
+      res.clearCookie(REMEMBER, options);
+      return reject("Koneksyon an pa anrejistre ankò. Antre modpas ou.");
+    }
+    return reject("Aparèy sa pa otorize pou NOC sa. Voye Device ID a bay Master la.");
+  }
+
+  if (key) res.cookie(REMEMBER, key, { ...options, maxAge: REMEMBER_MS });
+  else res.clearCookie(REMEMBER, options);
   if (!browser && afterLogin) {
   await afterLogin(current);
 }
@@ -109,7 +166,7 @@ function mount(app) {
       }
       await bindings().updateOne({ _id: id }, {
         $set: { deviceId: requested, browser: false, linkedAt: new Date() },
-        $unset: { sessionHash: "", expiresAt: "" }
+        $unset: { sessionHash: "", expiresAt: "", rememberHash: "", rememberProof: "", rememberUntil: "" }
       }, { upsert: true });
       return res.json({ ok: true, deviceId: requested });
     } catch (err) {
@@ -120,4 +177,4 @@ function mount(app) {
 }
 async function activeFor(req, id) { return managed(id) && await verified(req, id); }
 
-module.exports = { managed, guard, deviceId, login, logout, mount, activeFor };
+module.exports = { managed, guard, deviceId, login, logout, mount, activeFor, rememberedId };

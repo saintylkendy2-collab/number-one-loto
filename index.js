@@ -543,7 +543,12 @@ map[id].resultado =
   return Object.values(map);
 }
 
-app.get("/", (req, res) => {
+app.get("/", async (req, res) => {
+  let remembered = "";
+  if (process.env.NBL_DEVICE_ENFORCE === "1") {
+    res.set("Cache-Control", "no-store");
+    remembered = await nblDevice.rememberedId(req).catch(() => "");
+  }
   res.send(`
 <!DOCTYPE html>
 <html lang="fr">
@@ -622,6 +627,7 @@ text-align:center;
 <input class="input" type="text" name="id" placeholder="Identifiant" autocomplete="username" required>
 <input class="input" type="password" name="password" placeholder="Mot de passe" autocomplete="current-password" required>
 <input type="hidden" name="deviceKey" id="deviceKey">
+${process.env.NBL_DEVICE_ENFORCE === "1" ? '<label style="display:block;margin-bottom:14px"><input type="checkbox" name="rememberLogin" value="1"> Sonje koneksyon mwen</label>' : ''}
 <button class="btn" type="submit">CONNECTER</button>
 ${nblDevice.deviceId(req) ? '<div class="note">DEVICE ID: <strong>' + nblDevice.deviceId(req) + '</strong></div>' : ''}
 <div class="note">Entrez votre ID vendeur et votre mot de passe</div>
@@ -640,8 +646,28 @@ if (!deviceKey) {
 }
 deviceKeyInput.value = deviceKey;
 
-idInput.value = localStorage.getItem("saved_id") || "";
-passInput.value = localStorage.getItem("saved_pass") || "";
+const rememberedId = ${JSON.stringify(remembered).replace(/</g, "\\u003c")};
+const rememberBox = form.querySelector('[name="rememberLogin"]');
+
+idInput.value = rememberedId || localStorage.getItem("saved_id") || "";
+
+if (rememberBox) {
+  localStorage.removeItem("saved_pass");
+  rememberBox.checked = Boolean(rememberedId);
+
+  function syncRemember() {
+    const ready = rememberBox.checked && rememberedId &&
+      idInput.value.trim().toUpperCase() === rememberedId;
+    passInput.required = !ready;
+    passInput.placeholder = ready ? "Connexion enregistrée" : "Mot de passe";
+  }
+
+  idInput.addEventListener("input", syncRemember);
+  rememberBox.addEventListener("change", syncRemember);
+  syncRemember();
+} else {
+  passInput.value = localStorage.getItem("saved_pass") || "";
+}
 
 
 form.addEventListener("submit", function () {
@@ -674,7 +700,10 @@ app.post("/login", async (req, res) => {
 
     const savedPassword = String(vendeur.password || vendeur.clave || "").trim();
 
-    if (password !== savedPassword) {
+        const resume = nblDevice.managed(id) &&
+      !password && req.body.rememberLogin === "1";
+
+    if (!resume && (!password || password !== savedPassword)) {
       return res.send(loginErrorPage("Identifiant ou mot de passe incorrect ✖"));
     }
 
@@ -714,8 +743,9 @@ app.post("/login", async (req, res) => {
     vendeur.conexiones = rows;
     vendeur.conexion = row.last;
     vendeur.markModified("conexiones");
-    await vendeur.save();
-  }
+     await vendeur.save();
+  },
+  savedPassword
 );
 }
 

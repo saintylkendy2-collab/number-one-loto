@@ -41,6 +41,7 @@ app.use(
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 nblDevice.mount(app);
+require("./Ventas-Gwoup").mount(app);
 
 mongoose.connect("mongodb+srv://numberone:numberone123@cluster0.yzqmfuc.mongodb.net/loto?retryWrites=true&w=majority")
 .then(async () => {;

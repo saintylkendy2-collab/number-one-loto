@@ -171,10 +171,10 @@ tbody tr:nth-child(even){background:#313652}tfoot{font-weight:bold}.result-ok{co
 .login{max-width:400px;margin:8vh auto}.notice{color:#bbc1d6}
 `;
 
-function page(res, title, body, status = 200, script = "") {
+function page(res, title, body, status = 200, script = "", embedded = false) {
   noStore(res);
   const nonce = script ? random() : "";
-  res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" +
+  res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors " + (embedded ? "'self'" : "'none'") + "; base-uri 'none'" +
     (nonce ? "; script-src 'nonce-" + nonce + "'" : ""));
   res.set("Referrer-Policy", "same-origin");
   return res.status(status).send('<!doctype html><html lang="ht"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' +
@@ -227,13 +227,25 @@ function salesPage(res, { group, vendors, rows, seller, start, end, sort }) {
     '<th>COMISIÓN GRUPO</th><th>COMISIÓN</th><th>PREMIOS</th><th>RESULTADO</th></tr></thead><tbody>' +
     (rows.length ? rows.map((row, i) => '<tr><td>' + (i + 1) + ') ' + esc(row.nombre) + '</td>' + cells(row) + '</tr>').join("") :
       '<tr><td colspan="6">Pa gen vant pou peryòd sa a.</td></tr>') + '</tbody>' +
-    (rows.length ? '<tfoot><tr><td>Total</td>' + cells(totals) + '</tr></tfoot>' : '') + '</table></div>');
+    (rows.length ? '<tfoot><tr><td>Total</td>' + cells(totals) + '</tr></tfoot>' : '') + '</table></div>', 200, `
+      const start = document.getElementById("start");
+      const end = document.getElementById("end");
+      const seller = document.getElementById("seller");
+
+      for (const field of [start, end, seller]) {
+        field.addEventListener("change", () => {
+          if (start.value && end.value && start.value <= end.value) {
+            seller.form.requestSubmit();
+          }
+        });
+      }
+    `);
 }
 
-function managePage(res, group, account, csrf, message = "", status = 200) {
-  const url = "/jesyon-ventas/gwoup/" + group._id;
+function managePage(res, group, account, csrf, message = "", status = 200, embedded = false) {
+  const url = "/jesyon-ventas/gwoup/" + group._id + (embedded ? "?embed=1" : "");
   return page(res, "Aksè Ventas · " + group.nombre,
-    '<p><a href="/jesyon-ventas">← Jesyon gwoup</a></p><div class="card"><h1>Aksè Ventas · ' + esc(group.nombre) + '</h1>' +
+    (embedded ? '' : '<p><a href="/jesyon-ventas">← Jesyon gwoup</a></p>') + '<div class="card"><h1>Aksè Ventas · ' + esc(group.nombre) + '</h1>' +
     '<p>Aksè: ' + (account?.enabled ? "Aktive" : "Pa aktive") + '</p>' +
     (message ? '<p' + (status >= 400 ? ' class="err"' : '') + '>' + esc(message) + '</p>' : '') +
     (account?.enabled && shareKey(account)
@@ -244,15 +256,16 @@ function managePage(res, group, account, csrf, message = "", status = 200) {
     '<label for="password">Nouvo PIN 4 chif</label><input id="password" name="password" type="password" inputmode="numeric" pattern="[0-9]{4}" autocomplete="new-password" maxlength="4" required>' +
     '<button class="btn">Anrejistre aksè</button></form>' +
     (account?.enabled ? '<form method="post" action="' + url + '"><input type="hidden" name="csrf" value="' + csrf + '">' +
-      '<button class="btn" name="action" value="disable">Retire aksè</button></form>' : '') + '</div>', status);
+      '<button class="btn" name="action" value="disable">Retire aksè</button></form>' : '') + '</div>', status, "", embedded);
 }
 
-function ownerLoginPage(res, message = "", status = 200) {
+function ownerLoginPage(res, message = "", status = 200, groupId = "") {
   return page(res, "Jesyon aksè Ventas", '<div class="card login"><h1>Jesyon aksè Ventas</h1>' +
     (message ? '<p class="err">' + esc(message) + '</p>' : '') +
     '<form method="post" action="/jesyon-ventas/login">' +
+    (groupId ? '<input type="hidden" name="groupId" value="' + esc(groupId) + '">' : '') +
     '<label for="key">Kòd jesyon aparèy la</label><input id="key" name="key" type="password" maxlength="512" autocomplete="off" required>' +
-    '<button class="btn">Konekte</button></form></div>', status);
+    '<button class="btn">Konekte</button></form></div>', status, "", Boolean(groupId));
 }
 
 function mount(app) {
@@ -274,14 +287,16 @@ function mount(app) {
 
   app.post("/jesyon-ventas/login", run(async (req, res) => {
     if (!sameOrigin(req)) return res.sendStatus(403);
+    const inputId = req.body?.groupId;
+    const groupId = typeof inputId === "string" && gidRe.test(inputId) ? inputId : "";
     const config = ownerConfig();
-    if (!config) return ownerLoginPage(res, "Jesyon Ventas la poko konfigire.", 503);
+    if (!config) return ownerLoginPage(res, "Jesyon Ventas la poko konfigire.", 503, groupId);
     const key = req.body?.key;
-    if (typeof key !== "string" || key.length > 512) return ownerLoginPage(res, "Kòd jesyon an pa bon.", 401);
-    if (!allowLogin("owner", req, "")) return ownerLoginPage(res, "Tann yon ti moman epi eseye ankò.", 429);
-    if (!equal(key, config.accessKey)) return ownerLoginPage(res, "Kòd jesyon an pa bon.", 401);
+    if (typeof key !== "string" || key.length > 512) return ownerLoginPage(res, "Kòd jesyon an pa bon.", 401, groupId);
+    if (!allowLogin("owner", req, "")) return ownerLoginPage(res, "Tann yon ti moman epi eseye ankò.", 429, groupId);
+    if (!equal(key, config.accessKey)) return ownerLoginPage(res, "Kòd jesyon an pa bon.", 401, groupId);
     await createSession(req, res, OWNER, { role: "owner", version: config.version });
-    return res.redirect(303, "/jesyon-ventas");
+    return res.redirect(303, groupId ? "/jesyon-ventas/gwoup/" + groupId + "?embed=1" : "/jesyon-ventas");
   }));
 
   app.post("/jesyon-ventas/logout", run(async (req, res) => {
@@ -291,15 +306,18 @@ function mount(app) {
   }));
 
   const manage = run(async (req, res) => {
-    const master = await ownerSession(req);
-    if (!master) return res.redirect(303, "/jesyon-ventas");
     const id = String(req.params.id || "");
     if (!gidRe.test(id)) return res.sendStatus(404);
+    const embedded = req.query.embed === "1";
+    const master = await ownerSession(req);
+    if (!master) {
+      return embedded ? ownerLoginPage(res, "", 200, id) : res.redirect(303, "/jesyon-ventas");
+    }
     const group = await findGroup(id);
     if (!group) return res.sendStatus(404);
     const csrf = hash("nbl-group-csrf:" + master.raw);
-    let account = await accounts().findOne({ _id: id });
-    if (req.method === "GET") return managePage(res, group, account, csrf, req.query.ok === "1" ? "Aksè a anrejistre." : "");
+    const account = await accounts().findOne({ _id: id });
+    if (req.method === "GET") return managePage(res, group, account, csrf, req.query.ok === "1" ? "Aksè a anrejistre." : "", 200, embedded);
     const body = req.body || {};
     if (!sameOrigin(req) || typeof body.csrf !== "string" || !equal(body.csrf, csrf)) return res.sendStatus(403);
 
@@ -309,7 +327,7 @@ function mount(app) {
       const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
       const password = body.password;
       if (!userRe.test(username) || typeof password !== "string" || !pinRe.test(password)) {
-        return managePage(res, group, account, csrf, "Antre yon non itilizatè valab ak yon PIN 4 chif.", 400);
+        return managePage(res, group, account, csrf, "Antre yon non itilizatè valab ak yon PIN 4 chif.", 400, embedded);
       }
       await init();
       const salt = random();
@@ -318,10 +336,10 @@ function mount(app) {
         await accounts().updateOne({ _id: id }, { $set: { username, enabled: true, salt, passwordHash: derived, version: random() } }, { upsert: true });
       } catch (err) {
         if (err.code !== 11000) throw err;
-        return managePage(res, group, account, csrf, "Non itilizatè sa deja sèvi pou yon lòt gwoup.", 409);
+        return managePage(res, group, account, csrf, "Non itilizatè sa deja sèvi pou yon lòt gwoup.", 409, embedded);
       }
     }
-    return res.redirect(303, "/jesyon-ventas/gwoup/" + id + "?ok=1");
+    return res.redirect(303, "/jesyon-ventas/gwoup/" + id + (embedded ? "?embed=1&ok=1" : "?ok=1"));
   });
   app.get("/jesyon-ventas/gwoup/:id", manage);
   app.post("/jesyon-ventas/gwoup/:id", manage);

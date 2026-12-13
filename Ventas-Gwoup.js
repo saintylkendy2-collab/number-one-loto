@@ -176,7 +176,7 @@ function page(res, title, body, status = 200, script = "") {
   const nonce = script ? random() : "";
   res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" +
     (nonce ? "; script-src 'nonce-" + nonce + "'" : ""));
-  res.set("Referrer-Policy", "no-referrer");
+  res.set("Referrer-Policy", "same-origin");
   return res.status(status).send('<!doctype html><html lang="ht"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' +
     esc(title) + '</title><style>' + style + '</style><main>' + body + '</main>' +
     (nonce ? '<script nonce="' + nonce + '">' + script + '</script>' : '') + '</html>');

@@ -539,6 +539,49 @@ if(type === "BOR"){
   return montant * pay;
 }
 
+router.get("/api/reportes/ventas-detalle-fechas", async (req, res) => {
+  const validDay = x => {
+    if(typeof x !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(x)) return false;
+    const date = new Date(x + "T00:00:00Z");
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === x;
+  };
+  const { start, end } = req.query;
+  if(!validDay(start) || !validDay(end) || start > end){
+    return res.status(400).json({ error: "Dat yo pa valab." });
+  }
+  const normal = field => ({ $toUpper: { $trim: { input: {
+    $convert: { input: field, to: "string", onNull: "", onError: "" }
+  } } } });
+  const piece = (offset, length) => ({ $substrCP: [{ $ifNull: ["$dateLabel", ""] }, offset, length] });
+  const iso = { $concat: [piece(6, 4), "-", piece(3, 2), "-", piece(0, 2)] };
+  const filter = start === end
+    ? { dateLabel: start.split("-").reverse().join("/") }
+    : { $expr: { $and: [{ $gte: [iso, start] }, { $lte: [iso, end] }] } };
+  try{
+    const rows = await Ticket.aggregate([
+      { $match: filter },
+      { $match: { $expr: { $ne: [normal("$status"), "ANILE"] } } },
+      { $unwind: "$jeux" },
+      { $group: {
+        _id: {
+          vendeur: normal("$vendeur"), loteria: normal("$jeux.loterie"), type: normal("$jeux.type"),
+          numero: { $trim: { input: { $convert: { input: "$jeux.numero", to: "string", onNull: "", onError: "" } } } }
+        },
+        count: { $sum: 1 },
+        venta: { $sum: { $convert: {
+          input: { $ifNull: ["$jeux.montant", { $ifNull: ["$jeux.monto", "$jeux.amount"] }] },
+          to: "double", onNull: 0, onError: 0
+        } } }
+      } }
+    ]);
+    res.set("Cache-Control", "no-store");
+    return res.json(rows);
+  }catch(err){
+    console.error("Erreur ventas detalle fechas:", err);
+    return res.status(500).json({ error: "Pa ka chaje vant yo." });
+  }
+});
+
 router.get("/api/reportes/ventas", async (req, res) => {
   console.time("VENTAS_REPORT");
   try {
@@ -7278,6 +7321,43 @@ function showMasterPage(id){
   }
 }
 
+// NBL: fechas del detalle de ventas
+let ventasDetalleFilas = [];
+let ventasDetalleCarga = 0;
+let ventasDetalleMensaje = "";
+
+async function loadVentasDetalleFechas(){
+  const request = ++ventasDetalleCarga;
+  const body = byId("detBody");
+  const page = byId("ventasDetallePage");
+  const start = getValue("detFechaInicio");
+  const end = getValue("detFechaFin");
+  const stillHere = () => request === ventasDetalleCarga && byId("detBody") === body
+    && page && !page.classList.contains("hidden");
+  ventasDetalleFilas = [];
+  if(!start || !end || start > end){
+    ventasDetalleMensaje = "Verifye dat kòmansman ak dat fen an.";
+    renderVentasDetalle();
+    return;
+  }
+  ventasDetalleMensaje = "Vant yo ap chaje…";
+  renderVentasDetalle();
+  try{
+    const res = await fetch("/api/reportes/ventas-detalle-fechas?start=" + encodeURIComponent(start) + "&end=" + encodeURIComponent(end));
+    if(!res.ok) throw new Error("Ventas detalle fechas: " + res.status);
+    const rows = await res.json();
+    if(!Array.isArray(rows)) throw new Error("Repons Ventas pa valab.");
+    if(!stillHere()) return;
+    ventasDetalleFilas = rows;
+    ventasDetalleMensaje = "";
+  }catch(err){
+    if(!stillHere()) return;
+    console.error(err);
+    ventasDetalleMensaje = "Pa ka chaje vant yo. Eseye ankò.";
+  }
+  renderVentasDetalle();
+}
+
 async function openVentasDetalle(mode){
   currentVentasMode = mode || "numero";
 
@@ -7285,24 +7365,11 @@ async function openVentasDetalle(mode){
   if(!page) return;
 
   showMasterPage("ventasDetallePage");
-  const navigation = ventasPageNavigation;
   currentPage = "ventas_" + currentVentasMode;
   setMenuActive(currentPage);
   closeSideMenu();
   page.innerHTML = "";
  
-
-  try{
-    const today = todayISO();
-const res = await fetch("/api/reportes/tickets?date=" + encodeURIComponent(today) + "&reload=" + Date.now());
-    const data = await res.json();
-    if(navigation !== ventasPageNavigation) return;
-    ticketsRows = Array.isArray(data) ? data : [];
-  }catch(err){
-    if(navigation !== ventasPageNavigation) return;
-    console.error(err);
-    ticketsRows = [];
-  }
 
   let title = "Ventas por Número";
   if(currentVentasMode === "loteria") title = "Ventas por Lotería";
@@ -7381,11 +7448,9 @@ const res = await fetch("/api/reportes/tickets?date=" + encodeURIComponent(today
     '</div>';
 
   fillVentasDetalleSelects();
-  renderVentasDetalle();
+  loadVentasDetalleFechas();
 
   [
-    "detFechaInicio",
-    "detFechaFin",
     "detZona",
     "detVendor",
     "detLoteria",
@@ -7395,6 +7460,11 @@ const res = await fetch("/api/reportes/tickets?date=" + encodeURIComponent(today
     if(el){
       el.addEventListener("change", renderVentasDetalle);
     }
+  });
+
+  ["detFechaInicio", "detFechaFin"].forEach(function(id){
+    const input = byId(id);
+    if(input) input.addEventListener("change", loadVentasDetalleFechas);
   });
 
   const numInput = byId("detNumero");
@@ -7474,88 +7544,32 @@ function renderVentasDetalle(){
 
   if(!body || !foot) return;
 
-  const start = getValue("detFechaInicio");
-  const end = getValue("detFechaFin");
   const zonaFilter = getValue("detZona");
   const vendorFilter = getValue("detVendor");
   const loteriaFilter = getValue("detLoteria");
   const jugadaFilter = getValue("detJugada");
   const numeroFilter = getValue("detNumero").trim();
 
-  const map = {};
+  const map = Object.create(null);
 
-  ticketsRows.forEach(function(t){
-    const vendorId = safe(t.vendeur).toUpperCase();
-
-    const vendor = vendors.find(function(v){
-      return safe(v.id).toUpperCase() === vendorId;
-    }) || {};
-
-    const vendorZona = safe(vendor.zona || vendor.groupe);
-
-    if(zonaFilter && vendorZona !== zonaFilter) return;
+  ventasDetalleFilas.forEach(function(r){
+    const data = r._id || {};
+    const vendorId = safe(data.vendeur);
+    const vendor = vendors.find(v => safe(v.id).trim().toUpperCase() === vendorId) || {};
+    if(zonaFilter && safe(vendor.zona || vendor.groupe) !== zonaFilter) return;
     if(vendorFilter && vendorId !== vendorFilter) return;
-
-    let d = "";
-
-    if(t.dateLabel){
-      const p = String(t.dateLabel).split("/");
-      if(p.length === 3){
-        d = p[2] + "-" + p[1].padStart(2,"0") + "-" + p[0].padStart(2,"0");
-      }
-    }
-
-    if(!d && t.createdAt){
-      const dt = new Date(t.createdAt);
-      d =
-        dt.getFullYear() + "-" +
-        String(dt.getMonth() + 1).padStart(2,"0") + "-" +
-        String(dt.getDate()).padStart(2,"0");
-    }
-
-    if(start && d < start) return;
-    if(end && d > end) return;
-
-    if(String(t.status || "").toUpperCase() === "ANILE") return;
-
-    (t.jeux || []).forEach(function(j){
-      const lot = safe(j.loterie).toUpperCase();
-      const type = safe(j.type).toUpperCase();
-      const numero = safe(j.numero).trim();
-
-      if(loteriaFilter && lot !== loteriaFilter) return;
-      if(jugadaFilter && type !== jugadaFilter) return;
-      if(numeroFilter && numero !== numeroFilter) return;
-
-      let key = "";
-
-      if(currentVentasMode === "numero"){
-        key = type + "|" + numero;
-      }
-
-      if(currentVentasMode === "jugada"){
-        key = type;
-      }
-
-      if(currentVentasMode === "loteria"){
-        key = lot;
-      }
-
-      if(!key) return;
-
-      if(!map[key]){
-        map[key] = {
-          type: type,
-          numero: numero,
-          loteria: lot,
-          count: 0,
-          venta: 0
-        };
-      }
-
-      map[key].count += 1;
-      map[key].venta += parseAmount(j.montant);
-    });
+    const lot = safe(data.loteria);
+    const type = safe(data.type);
+    const numero = safe(data.numero);
+    if(loteriaFilter && lot !== loteriaFilter) return;
+    if(jugadaFilter && type !== jugadaFilter) return;
+    if(numeroFilter && numero !== numeroFilter) return;
+    const key = currentVentasMode === "numero" ? type + "|" + numero
+      : currentVentasMode === "jugada" ? type : lot;
+    if(!key) return;
+    if(!map[key]) map[key] = { type, numero, loteria: lot, count: 0, venta: 0 };
+    map[key].count += parseAmount(r.count);
+    map[key].venta += parseAmount(r.venta);
   });
 
   const rows = Object.values(map).sort(function(a,b){
@@ -7568,7 +7582,7 @@ function renderVentasDetalle(){
   if(!rows.length){
     body.innerHTML =
       '<tr>' +
-        '<td colspan="3" class="empty-state">Pa gen done</td>' +
+        '<td colspan="3" class="empty-state">' + (ventasDetalleMensaje || "Pa gen done") + '</td>' +
       '</tr>';
     return;
   }

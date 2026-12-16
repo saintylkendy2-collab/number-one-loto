@@ -4893,44 +4893,40 @@ function buildPrintableTextFromTicket(ticket){
 
   lines.push("");
 
+  // NBL_WA_DRAW_GROUPS_V1
+  const paid = new Map(), free = new Map();
   ticket.jeux.forEach(function(j){
-
-    var lot = String(
-      j.loterie || j.loteria || "SANS TIRAGE"
-    ).trim();
-
-    if(!groups[lot]){
-      groups[lot] = [];
-      order.push(lot);
+    const lot = String(j.loterie || j.loteria || "").trim().toUpperCase() || "SANS TIRAGE";
+    const type = formatType(j.type);
+    const numero = String(j.numero == null ? "" : j.numero).trim();
+    if(j.gratis === true || j.free === true){
+      if(!free.has(lot)) free.set(lot, []);
+      free.get(lot).push({type,numero,gratis:true});
+      return;
     }
-
-    groups[lot].push({
-      type: formatType(j.type),
-      numero: String(j.numero || "").trim(),
-      montant: Number(j.montant || 0),
-      gratis: j.gratis === true || j.free === true
-    });
-
+    if(!paid.has(lot)) paid.set(lot,new Map());
+    const rows = paid.get(lot), key = JSON.stringify([type,numero]);
+    if(!rows.has(key)) rows.set(key,{type,numero,montant:0});
+    rows.get(key).montant += Number(j.montant || 0);
   });
-
-  order.forEach(function(lot){
-
-    lines.push(lot);
+  function showRows(names,rows){
+    names.forEach(function(name){lines.push(name);});
     lines.push("");
-
-    groups[lot].forEach(function(g){
-
-      lines.push(
-        fit(g.type, 10) +
-        fit(g.numero, 8) +
-        (g.gratis ? "Gratis" : g.montant.toFixed(2))
-      );
-
+    rows.forEach(function(g){
+      lines.push(fit(g.type,10)+" "+fit(g.numero,8)+" "+(g.gratis?"Gratis":g.montant.toFixed(2)));
     });
-
     lines.push("");
-
+  }
+  const names = Array.from(paid.keys()), first = paid.get(names[0]);
+  const together = names.length>1 && names.every(function(name){
+    const rows=paid.get(name);
+    return rows.size===first.size && Array.from(first.keys()).every(function(key){
+      return rows.has(key) && rows.get(key).montant===first.get(key).montant;
+    });
   });
+  if(together) showRows(names,first);
+  else paid.forEach(function(rows,name){showRows([name],rows);});
+  free.forEach(function(rows,name){showRows([name],rows);});
 
   lines.push(
     "TOTAL: " +

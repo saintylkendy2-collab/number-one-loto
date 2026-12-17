@@ -1625,51 +1625,6 @@ function buildFreeMariagesForTicket(tirages, jeux, appConfig, vendor){
 
   const gratuits = [];
 
-  // Yon mariage gratis pou chak tranch konplè
-  const offer = appConfig.mariageGratisOffer;
-  const stepped = offer && Number.isSafeInteger(offer.step) && offer.step >= 1 &&
-    Number.isSafeInteger(offer.limit) && offer.limit === offer.step * offer.count;
-  const legacyFixed = offer && Number.isSafeInteger(offer.threshold) && offer.threshold >= 1;
-  if ((stepped || legacyFixed) &&
-      Number.isSafeInteger(offer.count) && offer.count >= 1 && offer.count <= 1000) {
-    const paidLoteries = new Set();
-    let paid = 0;
-    for (const j of (jeux || [])) {
-      if (j.gratis === true || j.free === true) continue;
-      const name = String(j.loterie || "").trim().toUpperCase();
-      const montant = Number(j.montant || 0);
-      if (!name || !normGameType(j.type) || !String(j.numero || "").trim() ||
-          !Number.isFinite(montant) || montant <= 0) continue;
-      paidLoteries.add(name);
-      paid += montant;
-    }
-    if (!Number.isFinite(paid)) return gratuits;
-    const count = stepped
-      ? Math.min(offer.count, Math.floor(paid / offer.step))
-      : (paid >= offer.threshold ? offer.count : 0);
-    if (!count) return gratuits;
-    const draws = [...paidLoteries];
-
-    // Yon sèl kantite pou tout tikè a. Si gen plizyè tiraj, separe l ant tiraj ki te jwe yo.
-    for (let i = 0; i < count; i++) {
-      addFreeMariage(draws[i % draws.length]);
-    }
-    return gratuits;
-  }
-
-  function addFreeMariage(loterieName) {
-    gratuits.push({
-      type: "MAR",
-      numero: randomFreeMariage(),
-      montant: 0,
-      gratis: true,
-      free: true,
-      payoutGratis: Number(mg.payout || 1000),
-      loterie: loterieName,
-      loteria: loterieName
-    });
-  }
-
   Object.keys(totalsByLoterie).forEach(loterieName => {
 
     const count =
@@ -1677,7 +1632,16 @@ function buildFreeMariagesForTicket(tirages, jeux, appConfig, vendor){
 
     for(let i = 0; i < count; i++){
 
-      addFreeMariage(loterieName);
+      gratuits.push({
+        type: "MAR",
+        numero: randomFreeMariage(),
+        montant: 0,
+        gratis: true,
+        free: true,
+        payoutGratis: Number(mg.payout || 1000),
+        loterie: loterieName,
+        loteria: loterieName
+      });
 
     }
 

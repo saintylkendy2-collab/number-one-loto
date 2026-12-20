@@ -136,6 +136,31 @@ function saveTickets(tickets) {
   }
 }
 
+// NBL_VENDOR_SERVER_CLOCK
+function nblNYParts(formatter, epoch) {
+  const values = {};
+  for (const piece of formatter.formatToParts(new Date(epoch))) values[piece.type] = piece.value;
+  return {
+    iso: values.year + "-" + values.month + "-" + values.day,
+    dmy: values.day + "/" + values.month + "/" + values.year,
+    day: values.weekday.toLowerCase(),
+    minutes: (Number(values.hour) % 24) * 60 + Number(values.minute)
+  };
+}
+
+function nblNYFormatter() {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    year: "numeric", month: "2-digit", day: "2-digit", weekday: "long",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  });
+}
+
+const nblServerNYFormatter = nblNYFormatter();
+function nblServerNY(epoch = Date.now()) {
+  return nblNYParts(nblServerNYFormatter, epoch);
+}
+
 function formatDateTimeFR(date = new Date()) {
   return date.toLocaleString("fr-FR");
 }
@@ -1060,7 +1085,7 @@ if (special) {
       return res.json({ ok:true });
     }
 
-    const today = new Date().toLocaleDateString("fr-FR");
+    const today = nblServerNY().dmy;
 
 const tickets = await Ticket.find({
   status: { $ne:"ANILE" }
@@ -1248,7 +1273,7 @@ app.get("/api/vendor/:id/tickets", nblDevice.guard(req => req.params.id), async 
     if(selectedDate){
       q.dateLabel = isoToDMY(selectedDate);
     } else {
-      q.dateLabel = new Date().toLocaleDateString("fr-FR");
+      q.dateLabel = nblServerNY().dmy;
     }
 
     const tickets = await Ticket.aggregate([
@@ -1293,7 +1318,7 @@ app.get("/api/vendor/:id/rapport", nblDevice.guard(req => req.params.id), async 
 
     function isoToKey(v){
       if(/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
-      return new Date().toISOString().slice(0,10);
+      return nblServerNY().iso;
     }
 
     const startKey = isoToKey(start);
@@ -1964,10 +1989,7 @@ function parseMoney(v){
 }
 
 function todayISO(){
-  const d = new Date();
-  return d.getFullYear() + "-" +
-    String(d.getMonth() + 1).padStart(2, "0") + "-" +
-    String(d.getDate()).padStart(2, "0");
+  return nblServerNY().iso;
 }
 
 const selectedDateCredit = todayISO();
@@ -2500,20 +2522,6 @@ lotRows.forEach(l => {
   lotMap[String(l.name || "").trim().toUpperCase()] = l;
 });
 
-function minutesNowServer(){
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  }).formatToParts(new Date());
-
-  const h = Number(parts.find(p => p.type === "hour").value);
-  const m = Number(parts.find(p => p.type === "minute").value);
-
-  return h * 60 + m;
-}
-
 function minutesFromTimeServer(t){
   const p = String(t || "00:00").split(":");
   return (Number(p[0] || 0) * 60) + Number(p[1] || 0);
@@ -2526,9 +2534,11 @@ function isLoteriaOpenServer(l){
     return false;
   }
 
-  const nowM = minutesNowServer();
+  const clock = nblServerNY();
+  const closeTime = (l.closeDays && l.closeDays[clock.day]) || l.closeTime;
+  const nowM = clock.minutes;
   const openM = minutesFromTimeServer(l.openTime || "00:00");
-  const closeM = minutesFromTimeServer(l.closeTime || "23:59");
+  const closeM = minutesFromTimeServer(closeTime || "23:59");
 
   if(openM <= closeM){
     return nowM >= openM && nowM < closeM;
@@ -2821,7 +2831,10 @@ app.get("/api/vendor/loterias", async (req, res) => {
   try {
     const rows = await Loteria.find().sort({ closeTime: 1 }).lean();
 
-    const dayKey = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"][new Date().getDay()];
+    const epoch = Date.now();
+    const dayKey = nblServerNY(epoch).day;
+    res.set("Cache-Control", "no-store");
+    res.set("X-NBL-Server-Time", String(epoch));
 
 res.json(rows.map(l => {
   const todayClose = (l.closeDays && l.closeDays[dayKey])
@@ -2834,6 +2847,7 @@ res.json(rows.map(l => {
     openTime: l.openTime || "00:00",
     closeTime: todayClose || "23:59",
     time: todayClose || "23:59",
+    baseCloseTime: l.closeTime || "23:59",
     closeDays: l.closeDays || {},
     estatus: l.estatus || "Activo"
   };
@@ -2909,32 +2923,9 @@ app.get("/dashboard", nblDevice.guard(req => req.query.id, true), async (req, re
   const vendeur = await Vendor.findOne({ id: sellerId }).lean();
 if (!vendeur) return res.redirect(303, "/?relogin=1");
 
-   const serverDateParts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).formatToParts(new Date());
-
-  const serverYear =
-    serverDateParts.find(function(p){
-      return p.type === "year";
-    }).value;
-
-  const serverMonth =
-    serverDateParts.find(function(p){
-      return p.type === "month";
-    }).value;
-
-  const serverDay =
-    serverDateParts.find(function(p){
-      return p.type === "day";
-    }).value;
-
-  const serverTodayISO =
-    serverYear + "-" +
-    serverMonth + "-" +
-    serverDay;
+  res.set("Cache-Control", "no-store");
+  const nblVendorPageEpoch = Date.now();
+  const serverTodayISO = nblServerNY(nblVendorPageEpoch).iso;
 
 
   const sellerName = String(
@@ -3719,6 +3710,36 @@ stroke-width="2.2">
 <script>
 
 var SERVER_TODAY_ISO = "${serverTodayISO}";
+${nblNYParts.toString()}
+${nblNYFormatter.toString()}
+var nblVendorNYFormatter = nblNYFormatter();
+var nblClockEpoch = ${nblVendorPageEpoch};
+var nblClockTick = performance.now();
+var nblBilletsSelectedDate = "";
+
+function nblVendorNowEpoch() {
+  return nblClockEpoch + Math.max(0, performance.now() - nblClockTick);
+}
+
+function nblVendorNY() {
+  return nblNYParts(nblVendorNYFormatter, nblVendorNowEpoch());
+}
+
+function nblSyncVendorClock(response) {
+  var epoch = Number(response.headers.get("X-NBL-Server-Time"));
+  if (Number.isSafeInteger(epoch) && epoch > 0) {
+    nblClockEpoch = epoch;
+    nblClockTick = performance.now();
+  }
+}
+
+function nblTicketDateKey(ticket) {
+  var p = String(ticket.dateLabel || "").match(/^([0-9]{1,2})[/]([0-9]{1,2})[/]([0-9]{4})$/);
+  if (p) return p[3] + "-" + p[2].padStart(2, "0") + "-" + p[1].padStart(2, "0");
+  if (!ticket.createdAt) return "";
+  var epoch = new Date(ticket.createdAt).getTime();
+  return Number.isFinite(epoch) ? nblNYParts(nblVendorNYFormatter, epoch).iso : "";
+}
 
 var sellerId = ${JSON.stringify(sellerId)};
 var sellerName = ${JSON.stringify(sellerName)};
@@ -5500,12 +5521,7 @@ function statusLabel(status){
 }
 
 function loadBillets(){
- var dateInput = document.getElementById("billetsDateInput");
- var dateParam = "";
-
- if(dateInput && dateInput.value){
-   dateParam = "&date=" + encodeURIComponent(dateInput.value);
- }
+ var dateParam = "&date=" + encodeURIComponent(nblBilletsSelectedDate || nblVendorNY().iso);
 
  fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets?ts=" + Date.now() + dateParam, {
   cache: "no-store"
@@ -5917,7 +5933,7 @@ function renderRapports(){
   if(!box) return;
 
   function todayISO(){
-  return SERVER_TODAY_ISO;
+  return nblVendorNY().iso;
 }
 
   function fr(iso){
@@ -6460,7 +6476,7 @@ setInterval(function(){
 }, 10000);
 
 window.addEventListener("focus", function(){
-  loadBillets();
+  loadVendorLoteries().then(loadBillets);
 });
 
   function fixMontantButtons(){
@@ -6619,8 +6635,7 @@ function openDrawerUpdate(){
 }
 
 function todayISO(){
-  var d = new Date();
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  return nblVendorNY().iso;
 }
 
 var currentBalanceDate = todayISO();
@@ -6931,31 +6946,13 @@ function testPrinter(){
 /* ===== AJOUTE KALANDRIYE SOU LIS BIYÈ YO SAN CHANJE renderBillets() ===== */
 (function(){
   var oldRenderBilletsDate = renderBillets;
-  var billetsDateFilter = "";
-
-  function todayBilletDate(){
-    var d = new Date();
-    return d.getFullYear() + "-" +
-      String(d.getMonth() + 1).padStart(2, "0") + "-" +
-      String(d.getDate()).padStart(2, "0");
-  }
-
-  function getBilletDate(t){
-    var d = new Date(t.createdAt || Date.now());
-    return d.getFullYear() + "-" +
-      String(d.getMonth() + 1).padStart(2, "0") + "-" +
-      String(d.getDate()).padStart(2, "0");
-  }
-
   renderBillets = function(){
-    if(!billetsDateFilter){
-      billetsDateFilter = todayBilletDate();
-    }
+    var billetsDateFilter = nblBilletsSelectedDate || nblVendorNY().iso;
 
     var allTickets = savedTickets.slice();
 
     savedTickets = allTickets.filter(function(t){
-      return getBilletDate(t) === billetsDateFilter;
+      return nblTicketDateKey(t) === billetsDateFilter;
     });
 
     oldRenderBilletsDate();
@@ -6974,7 +6971,7 @@ function testPrinter(){
     wrap.insertBefore(bar, wrap.firstChild);
 
     document.getElementById("billetsDateInput").onchange = function(){
-      billetsDateFilter = this.value;
+      nblBilletsSelectedDate = this.value;
       loadBillets();
     };
   };
@@ -7474,15 +7471,11 @@ function timeToMinutes(t){
   return (h * 60) + m;
 }
 
-function nowMinutes(){
-  var d = new Date();
-  return (d.getHours() * 60) + d.getMinutes();
-}
-
 function getLoteriaState(l){
-  var now = nowMinutes();
+  var clock = nblVendorNY();
+  var now = clock.minutes;
   var open = timeToMinutes(l.openTime || "00:00");
-  var dayKey = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"][new Date().getDay()];
+  var dayKey = clock.day;
 var closeTime = (l.closeDays && l.closeDays[dayKey]) ? l.closeDays[dayKey] : l.closeTime;
 var close = timeToMinutes(closeTime || "23:59");
 
@@ -7539,16 +7532,19 @@ var close = timeToMinutes(closeTime || "23:59");
 
 async function loadVendorLoteries(){
   try{
-    const res = await fetch("/api/vendor/loterias?reload=" + Date.now());
+    const res = await fetch("/api/vendor/loterias", {cache:"no-store"});
+    if (!res.ok) return;
+    nblSyncVendorClock(res);
     const data = await res.json();
 
-    if(Array.isArray(data) && data.length){
+    if(Array.isArray(data)){
       loteries = data.map(function(l){
         return {
           name: l.name,
           sub: "",
           openTime: l.openTime || "00:00",
-          closeTime: l.closeTime || "23:59",
+          closeTime: l.baseCloseTime || l.closeTime || "23:59",
+          closeDays: l.closeDays || {},
           time: l.closeTime || "23:59",
           estatus: l.estatus || "Activo"
         };

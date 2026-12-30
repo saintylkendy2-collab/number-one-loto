@@ -503,6 +503,26 @@ function payout(config, key, def){
   return isNaN(n) ? def : n;
 }
 
+// NBL_PATCH_VENDOR_RULES_20261229
+function nblSpecialNumber(type, value){
+  const s = String(value ?? '').trim();
+  if(type === 'MAR'){
+    const p = s.split(/[*xX×-]/).map(x=>x.trim());
+    return p.length===2 && p.every(x=>/^\d{1,2}$/.test(x)) ? p.map(x=>x.padStart(2,'0')).sort().join('*') : null;
+  }
+  const len = type==='BOR'?2:type==='L3'?3:/^L4[123]$/.test(type)?4:/^L5[123]$/.test(type)?5:0;
+  return len && /^\d+$/.test(s) && (s.length===len || (type==='BOR' && s.length===1)) ? s.padStart(len,'0') : null;
+}
+function nblSpecialPayout(j, config, key, normal){
+  const p = config && config.premios;
+  if(!p || p.habilitar===false || !Array.isArray(p.premiosPorNumero)) return normal;
+  const type = String(j.type||'').toUpperCase();
+  const num = nblSpecialNumber(type,j.numero);
+  const rule = num && p.premiosPorNumero.find(x=>x.type===type && nblSpecialNumber(type,x.numero)===num);
+  const field = type==='BOR' ? ({'premios.borlette1':'monto1','premios.borlette2':'monto2','premios.borlette3':'monto3'}[key]) : 'monto';
+  const rate = rule && Number(rule[field]);
+  return rule && Number.isFinite(rate) && rate>0 ? rate : normal;
+}
 function getGainAdmin(j, tirage, config){
   if (!tirage) return 0;
 
@@ -519,9 +539,9 @@ function getGainAdmin(j, tirage, config){
 if(type === "BOR"){
   const played = pad2(num);
 
-  if(played === r2) pay += payout(config, "premios.borlette1", 55);
-  if(played === r3) pay += payout(config, "premios.borlette2", 20);
-  if(played === r4) pay += payout(config, "premios.borlette3", 10);
+  if(played === r2) pay += nblSpecialPayout(j, config, "premios.borlette1", payout(config, "premios.borlette1", 55));
+  if(played === r3) pay += nblSpecialPayout(j, config, "premios.borlette2", payout(config, "premios.borlette2", 20));
+  if(played === r4) pay += nblSpecialPayout(j, config, "premios.borlette3", payout(config, "premios.borlette3", 10));
 }
 
   else if(type === "MAR"){
@@ -549,37 +569,37 @@ if(type === "BOR"){
         return Number(j.payoutGratis || 0);
       }
 
-      pay = payout(config, "premios.mariage", 1000);
+      pay = nblSpecialPayout(j, config, "premios.mariage", payout(config, "premios.mariage", 1000));
       return montant * pay;
     }
   }
 
   else if(type === "L3"){
-    if(num === r1 + r2) pay = payout(config, "premios.loto3", 500);
+    if(num === r1 + r2) pay = nblSpecialPayout(j, config, "premios.loto3", payout(config, "premios.loto3", 500));
   }
 
   else if(type === "L41"){
-    if(num === r3 + r4) pay = payout(config, "premios.l41", 5000);
+    if(num === r3 + r4) pay = nblSpecialPayout(j, config, "premios.l41", payout(config, "premios.l41", 5000));
   }
 
   else if(type === "L42"){
-    if(num === r2 + r4) pay = payout(config, "premios.l42", 5000);
+    if(num === r2 + r4) pay = nblSpecialPayout(j, config, "premios.l42", payout(config, "premios.l42", 5000));
   }
 
   else if(type === "L43"){
-    if(num === r2 + r3) pay = payout(config, "premios.l43", 5000);
+    if(num === r2 + r3) pay = nblSpecialPayout(j, config, "premios.l43", payout(config, "premios.l43", 5000));
   }
 
   else if(type === "L51"){
-    if(num === r1 + r2 + r3) pay = payout(config, "premios.l51", 25000);
+    if(num === r1 + r2 + r3) pay = nblSpecialPayout(j, config, "premios.l51", payout(config, "premios.l51", 25000));
   }
 
   else if(type === "L52"){
-    if(num === r1 + r2 + r4) pay = payout(config, "premios.l52", 25000);
+    if(num === r1 + r2 + r4) pay = nblSpecialPayout(j, config, "premios.l52", payout(config, "premios.l52", 25000));
   }
 
   else if(type === "L53"){
-    if(num === r2.slice(-1) + r3 + r4) pay = payout(config, "premios.l53", 25000);
+    if(num === r2.slice(-1) + r3 + r4) pay = nblSpecialPayout(j, config, "premios.l53", payout(config, "premios.l53", 25000));
   }
 
   return montant * pay;
@@ -2505,13 +2525,74 @@ router.post("/master/owner-account/logout", (req, res) => {
   }).catch(() => nblOwnerResponse(res, 500, "Dekoneksyon an pa pase."));
 });
 
+// MI_CUENTA_DB_V1
+const miAccountId = "admin-account-v1";
+const miCookie = "__Host-nbl_mi_account_v1";
+function miProof(req) {
+  const field = String(req.headers.cookie || "").split(";").map(x => x.trim()).find(x => x.startsWith(miCookie + "="));
+  const token = field ? field.slice(miCookie.length + 1) : "";
+  return /^[a-f0-9]{64}$/.test(token) ? nblOwnerDigest(token) : "";
+}
+async function miSession(req) {
+  const proof = miProof(req);
+  return proof ? nblOwnerStore().findOne({_id:miAccountId, sessions:{$elemMatch:{proof,expiresAt:{$gt:new Date()}}}}) : null;
+}
+router.post("/master/mi-account", express.json({limit:"6kb"}), async (req,res) => {
+  if (!nblOwnerJsonOnly(req,res)) return nblOwnerResponse(res,403,"Demann pa otorize.");
+  if (!nblOwnerAllowAttempt(req)) return nblOwnerResponse(res,429,"Tann yon minit.");
+  nblOwnerBusyV2++;
+  try {
+    const {mode,username,password,pin,newPin} = req.body || {};
+    const store = nblOwnerStore();
+    const owner = await store.findOne({_id:nblOwnerRecord});
+    const account = await store.findOne({_id:miAccountId});
+    const reply = (status,msg) => nblOwnerResponse(res,status,msg);
+    if (mode === "logout") {
+      const proof = miProof(req);
+      if (proof) await store.updateOne({_id:miAccountId},{$pull:{sessions:{proof}}});
+      res.clearCookie(miCookie,nblOwnerCookieOpts); return reply(200,"");
+    }
+    if (mode === "login") {
+      if (!account || owner?.closed || username !== account.username || !await nblOwnerPasswordOK(password,account)) return reply(401,"Login incorrect");
+      const token = nblOwnerRand();
+      const result = await store.updateOne({_id:miAccountId,revision:account.revision},{$push:{sessions:{$each:[{proof:nblOwnerDigest(token),expiresAt:new Date(Date.now()+nblOwnerSessionMs)}],$slice:-24}}});
+      if (!result.matchedCount) return reply(409,"Konekte ankò.");
+      res.cookie(miCookie,token,{...nblOwnerCookieOpts,maxAge:nblOwnerSessionMs}); return reply(200,"");
+    }
+    if (!["change","pin"].includes(mode)) return reply(400,"Aksyon pa valab.");
+    const ownerSession = await nblOwnerGetSession(req);
+    const adminSession = await miSession(req);
+    if (!ownerSession && (!adminSession || owner?.closed)) return reply(401,"Konekte kòm pwopriyetè oswa admin ankò.");
+    const auth = ownerSession || adminSession;
+    if (!await nblOwnerPinOK(pin,auth)) return reply(403,"PIN incorrect");
+    if (mode === "pin" && (!account || !nblOwnerPinValid(newPin))) return reply(400,"PIN dwe gen 4 a 8 chif.");
+    if (mode === "change" && (typeof username !== "string" || !/^[a-zA-Z0-9_.@-]{3,64}$/.test(username) || username === owner?.username || typeof password !== "string" || (!/^[0-9]{4}$/.test(password) && !(account && password === "")))) return reply(400,"Username diferan ak pwopriyetè; modpas 4 chif.");
+    const fields = {revision:nblOwnerRand(),sessions:[]};
+    if (mode === "change") {
+      fields.username = username;
+      if (password) { fields.salt = nblOwnerCryptoV2.randomBytes(16).toString("hex"); fields.passwordHash = (await nblOwnerKeyV2(password,fields.salt)).toString("hex"); }
+    }
+    if (!account || mode === "pin") {
+      if (!nblOwnerPinValid(newPin)) return reply(400,"Mete yon PIN admin 4 a 8 chif.");
+      fields.pinSalt = nblOwnerCryptoV2.randomBytes(16).toString("hex"); fields.pinHash = (await nblOwnerKeyV2(newPin,fields.pinSalt)).toString("hex");
+    }
+    if (!account) await store.insertOne({_id:miAccountId,...fields});
+    else { const result = await store.updateOne({_id:miAccountId,revision:account.revision},{$set:fields}); if (!result.matchedCount) return reply(409,"Eseye ankò."); }
+    res.clearCookie(miCookie,nblOwnerCookieOpts); return reply(200,"Cuenta guardada ✔");
+  } catch(e) { console.error("Mi Cuenta:",e.message); return nblOwnerResponse(res,500,"Operasyon an pa pase."); }
+  finally { nblOwnerBusyV2--; }
+});
+
 router.get("/master/vendors", async (req, res) => {
+  let miName = "", miActive = false, miReady = false;
   let nblOwnerOnThisPage = false;
   let nblOwnerClosedOnPage = false;
   let nblOwnerNameOnThisPage = "";
   let nblOwnerCanSetupOnPage = false;
   res.set("Cache-Control", "no-store");
   try {
+    const mi = await nblOwnerStore().findOne({_id:miAccountId},{projection:{username:1}});
+    miName = mi?.username || ""; miActive = Boolean(await miSession(req)); miReady = true;
     const owner = await nblOwnerStore().findOne({ _id: nblOwnerRecord }, { projection: { username: 1, closed: 1 } });
     if (owner) {
       nblOwnerNameOnThisPage = owner.username;
@@ -6796,6 +6877,57 @@ readVendorForm = function(){
 };
 
 
+
+// NBL_PATCH_VENDOR_RULES_20261229 UI
+let nblVendorLotteryRules = [], nblVendorPrizeRules = [];
+const nblLotteryFields = [['borlette','Borlette'],['mariage','Mariage'],['loto3','Loto 3'],['loto4','Loto 4'],['loto5','Loto 5']];
+const nblPrizeTypes = ['BOR','MAR','L3','L41','L42','L43','L51','L52','L53'];
+function nblRuleElement(tag, parent, text){
+  const el=document.createElement(tag); if(text) el.textContent=text; parent.appendChild(el); return el;
+}
+function nblRuleInput(parent, id, placeholder){
+  const el=nblRuleElement('input',parent); el.id=id; el.className='field-input'; el.placeholder=placeholder; return el;
+}
+function nblRuleButton(parent,text,fn){const b=nblRuleElement('button',parent,text); b.type='button'; b.className='login-btn'; b.onclick=fn; return b;}
+function nblRuleNumber(type,value){
+  const s=String(value).trim();
+  if(type==='MAR') {const p=s.split(/[*xX×-]/).map(x=>x.trim()); return p.length===2 && p.every(x=>/^[0-9]{1,2}$/.test(x))?p.map(x=>x.padStart(2,'0')).sort().join('*'):null;}
+  const len=type==='BOR'?2:type==='L3'?3:type.startsWith('L4')?4:5;
+  return /^[0-9]+$/.test(s) && (s.length===len || (type==='BOR' && s.length===1))?s.padStart(len,'0'):null;
+}
+function nblRuleRender(){
+  for(const [id,rows] of [['nblLotteryList',nblVendorLotteryRules],['nblPrizeList',nblVendorPrizeRules]]){
+    const box=byId(id); box.textContent='';
+    rows.forEach((r,i)=>{const line=nblRuleElement('div',box); line.className='ticket-line';
+      nblRuleElement('span',line,r.loterie ? r.loterie+' — '+nblLotteryFields.filter(([k])=>r[k]!==undefined).map(([k,l])=>l+': '+r[k]).join(' | ') : r.type+' '+r.numero+' : '+(r.type==='BOR'?[r.monto1,r.monto2,r.monto3].map((v,i)=>(i+1)+'º: '+(v??'Normal')).join(' | '):r.monto));
+      const b=nblRuleElement('button',line,'X'); b.type='button'; b.onclick=()=>{rows.splice(i,1);nblRuleRender();nblLotteryLoad();};
+    });
+  }
+}
+function nblLotteryLoad(){const row=nblVendorLotteryRules.find(r=>r.loterie===byId('nblVendorLottery').value); nblLotteryFields.forEach(([k])=>{byId('nblLottery_'+k).value=row && row[k]!==undefined?row[k]:'';});}
+function nblLotteryAdd(){
+  const loterie=byId('nblVendorLottery').value; if(!loterie)return alert('Chwazi yon lotri');
+  const row={loterie}; for(const [k] of nblLotteryFields){const v=byId('nblLottery_'+k).value.trim();if(v==='')continue; const n=Number(v);if(!Number.isFinite(n)||n<0)return alert('Limit invalid');row[k]=n;}
+  if(Object.keys(row).length===1)return alert('Antre yon limit');
+  const i=nblVendorLotteryRules.findIndex(r=>r.loterie===loterie); if(i<0)nblVendorLotteryRules.push(row);else nblVendorLotteryRules[i]=row;nblRuleRender();
+}
+function nblPrizeMode(){const bor=byId('nblPrizeType').value==='BOR';byId('nblPrizeRate').style.display=bor?'none':'';for(let i=1;i<=3;i++)byId('nblPrizeRate'+i).style.display=bor?'':'none';}
+function nblPrizeAdd(){const type=byId('nblPrizeType').value;const numero=nblRuleNumber(type,byId('nblPrizeNum').value);if(!numero)return alert('Nimewo invalid');const row={type,numero};const fields=type==='BOR'?['1','2','3']:[''];for(const f of fields){const raw=byId('nblPrizeRate'+f).value.trim();if(!raw)continue;const n=Number(raw);if(!Number.isFinite(n)||n<=0)return alert('Pri invalid');row['monto'+f]=n;}if(Object.keys(row).length===2)return alert('Antre yon pri');const i=nblVendorPrizeRules.findIndex(r=>r.type===type&&r.numero===numero);if(i<0)nblVendorPrizeRules.push(row);else nblVendorPrizeRules[i]=row;nblRuleRender();}
+(function(){
+  const lim=nblRuleElement('div',byId('tab-limite'));lim.className='field-group';
+  nblRuleElement('label',lim,'Límites para una lotería específica');
+  const sel=nblRuleElement('select',lim);sel.id='nblVendorLottery';sel.className='field-select';sel.onchange=nblLotteryLoad;
+  nblLotteryFields.forEach(([k,l])=>nblRuleInput(lim,'nblLottery_'+k,l));
+  nblRuleButton(lim,'+ Añadir / modificar lotería',nblLotteryAdd);nblRuleElement('div',lim).id='nblLotteryList';
+  const p=nblRuleElement('div',byId('tab-premios'));p.className='field-group';nblRuleElement('label',p,'Premios especiales por número');
+  const t=nblRuleElement('select',p);t.id='nblPrizeType';t.className='field-select';nblPrizeTypes.forEach((k,i)=>t.add(new Option(['Borlette (1er, 2e, 3e premio)','Mariage','Loto 3','Loto 4 L1','Loto 4 L2','Loto 4 L3','Loto 5 L1','Loto 5 L2','Loto 5 L3'][i],k)));
+  nblRuleInput(p,'nblPrizeNum','Número');nblRuleInput(p,'nblPrizeRate','Pago por 1');for(let i=1;i<=3;i++)nblRuleInput(p,'nblPrizeRate'+i,i+'º premio (vacío = normal)');t.onchange=nblPrizeMode;nblPrizeMode();nblRuleButton(p,'+ Añadir / modificar premio',nblPrizeAdd);nblRuleElement('div',p).id='nblPrizeList';
+})();
+const nblOldFillRules=fillVendorForm;
+fillVendorForm=function(v){nblOldFillRules(v);const l=v.limites||v.limits||{};const p=v.premios||{};nblVendorLotteryRules=Array.isArray(l.limitesPorLoteria)?l.limitesPorLoteria.map(x=>({...x})):[];nblVendorPrizeRules=Array.isArray(p.premiosPorNumero)?p.premiosPorNumero.map(x=>({...x})):[];const sel=byId('nblVendorLottery');sel.textContent='';sel.add(new Option('Seleccionar lotería',''));const names=new Set([...loteriasList,...nblVendorLotteryRules.map(x=>x.loterie)].filter(x=>x&&x!=='TODAS').map(x=>String(x).trim().toUpperCase()));names.forEach(x=>sel.add(new Option(x,x)));fetch('/api/loterias').then(r=>r.json()).then(rows=>{if(Array.isArray(rows))rows.forEach(r=>{const x=String(r.name||'').trim().toUpperCase();if(x&&!Array.from(sel.options).some(o=>o.value===x))sel.add(new Option(x,x));});}).catch(()=>{});nblLotteryLoad();nblRuleRender();};
+const nblOldReadRules=readVendorForm;
+readVendorForm=function(){const v=nblOldReadRules();v.limites.limitesPorLoteria=nblVendorLotteryRules.map(x=>({...x}));v.premios.premiosPorNumero=nblVendorPrizeRules.map(x=>({...x}));return v;};
+
 async function saveVendor(){
   const vendor = readVendorForm();
 
@@ -7845,6 +7977,8 @@ let currentVentasMode = "numero";
 
 
 function hideAllMasterPages(){
+  const nblGlobalPage = byId("ventasGlobalPage");
+  if(nblGlobalPage){ nblGlobalPage.classList.add("hidden"); nblGlobalPage.style.display = "none"; }
   ventasPageNavigation++;
   [
     "homeDashboardPage",
@@ -8852,6 +8986,9 @@ function getSecurityPin(){
   return localStorage.getItem("securityPin") || "1234";
 }
 
+const miName = ${JSON.stringify(miName)};
+const miActive = ${miActive};
+const miReady = ${miReady};
 const nblOwnerInMasterV2 = ${nblOwnerOnThisPage};
 const nblOwnerClosedV5 = ${nblOwnerClosedOnPage};
 const nblOwnerNameV2 = ${JSON.stringify(nblOwnerNameOnThisPage)};
@@ -8965,7 +9102,7 @@ function nblOwnerPanelV2(mode) {
 }
 
 async function nblMasterLogoutV2() {
-  if (!nblOwnerInMasterV2) { window.location = "/master/vendors"; return; }
+  if (!nblOwnerInMasterV2) { if(miActive) { try { await miRequest({mode:"logout"}); } catch(e) { alert(e.message); return; } } window.location = "/master/vendors"; return; }
   try {
     const r = await fetch("/master/owner-account/logout", {
       method: "POST", headers: {"Content-Type":"application/json"}, body: "{}"
@@ -8988,6 +9125,7 @@ function loginMaster() {
 
   if (nblOwnerNameV2 && u === nblOwnerNameV2) return nblOwnerFromLoginV4(u, p);
   if (nblOwnerClosedV5) { alert("Sistèm nan fèmen."); return; }
+  if (miName || !miReady) { miRequest({mode:"login",username:u,password:p}).then(()=>window.location.reload()).catch(e=>alert(e.message)); return; }
   if (u === getMasterUser() && p === getMasterPass()) {
     loginPage.style.display = "none";
     appPage.classList.remove("hidden");
@@ -9015,7 +9153,7 @@ byId("miCuentaPage").innerHTML =
 
       '<div class="field-group">' +
         '<div class="field-label">Nuevo username</div>' +
-        '<input id="newUsername" class="field-input" value="' + getMasterUser() + '">' +
+        '<input id="newUsername" class="field-input" value="' + miName + '">' +
       '</div>' +
 
       '<div class="field-group">' +
@@ -9028,6 +9166,7 @@ byId("miCuentaPage").innerHTML =
         '<input id="securityPin" type="password" class="field-input" placeholder="PIN actuel obligatoire">' +
       '</div>' +
 
+      (!miName ? '<div class="field-group"><div class="field-label">Nouvo PIN admin</div><input id="miInitialPin" type="password" class="field-input"></div>' : "") +
       '<button class="login-btn" onclick="saveAccount()">Guardar cuenta</button>' +
 
       '<hr style="border:0;border-top:1px solid rgba(255,255,255,.12);margin:22px 0;">' +
@@ -9053,49 +9192,23 @@ byId("miCuentaPage").innerHTML =
   closeSideMenu();
 }
 
-function saveAccount(){
-  const pin = getValue("securityPin").trim();
-
-  if(pin !== getSecurityPin()){
-    alert("PIN incorrect");
-    return;
-  }
-
-  const username = getValue("newUsername").trim();
-  const password = getValue("newPassword").trim();
-
-  if(!username){
-    alert("Username obligatoire");
-    return;
-  }
-
-  localStorage.setItem("masterUsername", username);
-
-  if(password){
-    localStorage.setItem("masterPassword", password);
-  }
-
-  alert("Cuenta guardada ✔");
+async function miRequest(fields) {
+  const response = await fetch("/master/mi-account",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(fields),cache:"no-store"});
+  const data = await response.json();
+  if (!response.ok || !data.ok) throw new Error(data.message || "Operasyon an pa pase.");
+  return data;
 }
-
-function changeSecurityPin(){
-  const oldPin = getValue("oldSecurityPin").trim();
-  const newPin = getValue("newSecurityPin").trim();
-
-  if(oldPin !== getSecurityPin()){
-    alert("PIN actuel incorrect");
-    return;
-  }
-
-  if(!newPin){
-    alert("Mete nouveau PIN la");
-    return;
-  }
-
-  localStorage.setItem("securityPin", newPin);
-
-  alert("PIN changé ✔");
-  openMiCuenta();
+async function saveAccount(){
+  try {
+    const data = await miRequest({mode:"change",username:getValue("newUsername").trim(),password:getValue("newPassword").trim(),pin:getValue("securityPin").trim(),newPin:getValue("miInitialPin").trim()});
+    alert(data.message); window.location.reload();
+  } catch(e) { alert(e.message); }
+}
+async function changeSecurityPin(){
+  try {
+    const data = await miRequest({mode:"pin",pin:getValue("oldSecurityPin").trim(),newPin:getValue("newSecurityPin").trim()});
+    alert(data.message); window.location.reload();
+  } catch(e) { alert(e.message); }
 }
 
 async function openLimitesEstadisticas(){
@@ -9323,12 +9436,12 @@ function renderLimitesEstadisticas(){
   }).join("");
 }
 
-if (nblOwnerInMasterV2) {
+if ((miActive && !nblOwnerClosedV5) || nblOwnerInMasterV2) {
   byId("loginPage").style.display = "none";
   byId("appPage").classList.remove("hidden");
   byId("appPage").style.display = "block";
-  byId("menu-cuenta").style.display = "none";
-  byId("nblOwnerMenuV2").style.display = "";
+  byId("menu-cuenta").style.display = "";
+  if(nblOwnerInMasterV2) byId("nblOwnerMenuV2").style.display = "";
   loadVendorsFromServer();
   loadVentasReport();
   loadBalanceReport();

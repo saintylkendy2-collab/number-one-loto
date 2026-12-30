@@ -871,6 +871,26 @@ function payout(config, key, def = 0){
   return isNaN(n) ? def : n;
 }
 
+// NBL_PATCH_VENDOR_RULES_20261229
+function nblSpecialNumber(type, value){
+  const s = String(value ?? '').trim();
+  if(type === 'MAR'){
+    const p = s.split(/[*xX×-]/).map(x=>x.trim());
+    return p.length===2 && p.every(x=>/^\d{1,2}$/.test(x)) ? p.map(x=>x.padStart(2,'0')).sort().join('*') : null;
+  }
+  const len = type==='BOR'?2:type==='L3'?3:/^L4[123]$/.test(type)?4:/^L5[123]$/.test(type)?5:0;
+  return len && /^\d+$/.test(s) && (s.length===len || (type==='BOR' && s.length===1)) ? s.padStart(len,'0') : null;
+}
+function nblSpecialPayout(j, config, key, normal){
+  const p = config && config.premios;
+  if(!p || p.habilitar===false || !Array.isArray(p.premiosPorNumero)) return normal;
+  const type = String(j.type||'').toUpperCase();
+  const num = nblSpecialNumber(type,j.numero);
+  const rule = num && p.premiosPorNumero.find(x=>x.type===type && nblSpecialNumber(type,x.numero)===num);
+  const field = type==='BOR' ? ({'premios.borlette1':'monto1','premios.borlette2':'monto2','premios.borlette3':'monto3'}[key]) : 'monto';
+  const rate = rule && Number(rule[field]);
+  return rule && Number.isFinite(rate) && rate>0 ? rate : normal;
+}
 function getGain(j, tirage, config){
   if (!tirage) return 0;
 
@@ -892,15 +912,15 @@ function getGain(j, tirage, config){
   const played = pad2(num);
 
   if(played === r2){
-    pay += payout(config, "premios.borlette1", 55);
+    pay += nblSpecialPayout(j, config, "premios.borlette1", payout(config, "premios.borlette1", 55));
   }
 
   if(played === r3){
-    pay += payout(config, "premios.borlette2", 20);
+    pay += nblSpecialPayout(j, config, "premios.borlette2", payout(config, "premios.borlette2", 20));
   }
 
   if(played === r4){
-    pay += payout(config, "premios.borlette3", 10);
+    pay += nblSpecialPayout(j, config, "premios.borlette3", payout(config, "premios.borlette3", 10));
   }
 }
 
@@ -932,7 +952,7 @@ function getGain(j, tirage, config){
       return Number(j.payoutGratis || 0);
     }
 
-    pay = payout(config, "premios.mariage", 1000);
+    pay = nblSpecialPayout(j, config, "premios.mariage", payout(config, "premios.mariage", 1000));
     return montant * pay;
   }
 }
@@ -944,7 +964,7 @@ function getGain(j, tirage, config){
     const l3 = r1 + r2;
 
     if(num === l3){
-      pay = payout(config, "premios.loto3", 500);
+      pay = nblSpecialPayout(j, config, "premios.loto3", payout(config, "premios.loto3", 500));
     }
   }
 
@@ -955,7 +975,7 @@ function getGain(j, tirage, config){
     const l41 = r3 + r4;
 
     if(num === l41){
-      pay = payout(config, "premios.l41", 5000);
+      pay = nblSpecialPayout(j, config, "premios.l41", payout(config, "premios.l41", 5000));
     }
   }
 
@@ -963,7 +983,7 @@ function getGain(j, tirage, config){
     const l42 = r2 + r4;
 
     if(num === l42){
-      pay = payout(config, "premios.l42", 5000);
+      pay = nblSpecialPayout(j, config, "premios.l42", payout(config, "premios.l42", 5000));
     }
   }
 
@@ -971,7 +991,7 @@ function getGain(j, tirage, config){
     const l43 = r2 + r3;
 
     if(num === l43){
-      pay = payout(config, "premios.l43", 5000);
+      pay = nblSpecialPayout(j, config, "premios.l43", payout(config, "premios.l43", 5000));
     }
   }
 
@@ -982,7 +1002,7 @@ function getGain(j, tirage, config){
     const l51 = r1 + r2 + r3;
 
     if(num === l51){
-      pay = payout(config, "premios.l51", 25000);
+      pay = nblSpecialPayout(j, config, "premios.l51", payout(config, "premios.l51", 25000));
     }
   }
 
@@ -990,7 +1010,7 @@ function getGain(j, tirage, config){
     const l52 = r1 + r2 + r4;
 
     if(num === l52){
-      pay = payout(config, "premios.l52", 25000);
+      pay = nblSpecialPayout(j, config, "premios.l52", payout(config, "premios.l52", 25000));
     }
   }
 
@@ -999,7 +1019,7 @@ function getGain(j, tirage, config){
     const l53 = lastR2 + r3 + r4;
 
     if(num === l53){
-      pay = payout(config, "premios.l53", 25000);
+      pay = nblSpecialPayout(j, config, "premios.l53", payout(config, "premios.l53", 25000));
     }
   }
 
@@ -2304,8 +2324,7 @@ for (const key of Object.keys(nouvoMontanPaJeu)) {
   const row =
     nouvoMontanPaJeu[key];
 
-  let vendorLimit =
-    getLimit(vendorLimites, row.type);
+  let vendorLimit = limitForLoterie(vendorLimites, row.loterie, row.type, getLimit(vendorLimites, row.type));
 
     const normalizedNumero =
   normalizeLimitNumber(row.numero, row.type);
@@ -5099,6 +5118,78 @@ async function saveCurrentTicket(channel){
   return null;
 }
 
+/* NBL_DESKTOP_PRINT_V12: dedicated desktop HTML receipt; Android unchanged. */
+function nblDesktopPrint(text){
+  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) {
+    alert("Printer Android pa disponible");
+    return Promise.resolve(false);
+  }
+  return new Promise(function(resolve,reject){
+    var frame=document.createElement('iframe');
+    frame.style.cssText='position:fixed;left:-10000px;top:0;width:80mm;height:200mm;border:0';
+    document.body.appendChild(frame);
+    var win=frame.contentWindow,doc=frame.contentDocument;
+    function cleanup(){frame.remove();}
+    async function render(){
+      doc.open();
+      doc.write('<!doctype html><html><head><meta charset="UTF-8"><title>Ticket</title><style>@page{margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;background:white;color:black}body{width:72mm;margin:0 auto;padding:1mm 1mm 4mm;font-family:Arial,Helvetica,sans-serif;font-size:10pt;font-weight:400;line-height:1.25}.logo{display:block;max-width:40mm;max-height:22mm;margin:0 auto 1mm}.brand{text-align:left;font-size:10pt;font-weight:400;margin-bottom:0}.line{overflow-wrap:anywhere;white-space:pre-wrap}.id{font-size:9pt}.rule{border-top:1px dashed black;margin:1.3mm 0}.draw{text-align:center;font-size:12pt;font-weight:700}.pairs{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:5mm;row-gap:0.7mm}.pair{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1mm;font-family:Arial Narrow,Helvetica Neue,Arial,sans-serif;font-size:12pt;font-weight:400;align-items:baseline;break-inside:avoid}.pair span{overflow-wrap:anywhere}.pair span:last-child{text-align:right}.head{font-family:Arial,Helvetica,sans-serif;font-size:8pt}.total{text-align:right;font-size:17pt;font-weight:700}.footer{text-align:center;white-space:pre-wrap;overflow-wrap:anywhere}.blank{height:1mm}</style></head><body></body></html>');
+      doc.close();
+      try{
+        var r=await fetch('/api/vendor/config');var cfg=await r.json();
+        if(cfg.ticketLogo){
+          var url=new URL(cfg.ticketLogo,window.location.origin);
+          if(url.origin===window.location.origin || url.protocol==='https:'){
+            await new Promise(function(done){var im=doc.createElement('img');im.className='logo';var timer=setTimeout(function(){im.remove();done();},3000);im.onload=function(){clearTimeout(timer);done();};im.onerror=function(){clearTimeout(timer);im.remove();done();};doc.body.appendChild(im);im.src=url.href;});
+          }
+        }
+      }catch(e){}
+      var lines=String(text).split(String.fromCharCode(92)+'r').join('').split(String.fromCharCode(92)+'n').join(String.fromCharCode(10)).split(String.fromCharCode(13)).join('').split(String.fromCharCode(10));
+      function add(cls,value){var el=doc.createElement('div');el.className=cls;el.textContent=value;doc.body.appendChild(el);return el;}
+      var groups=[], names=[], rows=[], footer=[], totalLine=null, started=false, ended=false;
+      function flush(){if(rows.length){groups.push({names:names.slice(),rows:rows.slice()});names=[];rows=[];}}
+      lines.forEach(function(raw,i){
+        var line=raw.trim();
+        if(i===0){add('brand',line);return;}
+        if(ended){if(line)footer.push(line);return;}
+        if(line.indexOf('TOTAL:')===0){flush();totalLine=line.split('$').join('');ended=true;return;}
+        if(/^[-]{5,}$/.test(line)){started=true;return;}
+        if(!line)return;
+        if(!started){add('line',line);return;}
+        var parts=line.split(/ {2,}/);
+        if(parts.length===3 && /^[0-9]+([.][0-9]+)?$|^Gratis$/i.test(parts[2])){
+          var type=parts[0].toUpperCase(), num=parts[1];
+          if(type==='MARIAGE'||type==='MAR')num=num.split('*').join('-');
+          else if(type==='L3'||type==='LOTO3'||type==='LOTO4'||type==='L41') {if(!num.endsWith('S'))num+='S';}
+          else if(type!=='BORLETTE'&&type!=='BOR')num+=' '+parts[0];
+          rows.push([num,parts[2]]);return;
+        }
+        if(rows.length)flush();
+        names.push(line);
+      });
+      flush();
+      if(!totalLine || !groups.length || groups.some(function(g){return !g.names.length;}))throw new Error('Ticket format invalid');
+      var calculated=groups.reduce(function(sum,g){return sum+g.names.length*g.rows.reduce(function(n,r){return n+(Number(r[1])||0);},0);},0);
+      if(Math.abs(calculated-parseFloat(totalLine.slice(6)))>0.005 || !Number.isFinite(parseFloat(totalLine.slice(6))))throw new Error('Ticket total mismatch');
+      function cell(parent,number,amount,head){var el=doc.createElement('div');el.className='pair'+(head?' head':'');[number,amount].forEach(function(v){var s=doc.createElement('span');s.textContent=v;el.appendChild(s);});parent.appendChild(el);}
+      groups.forEach(function(g){
+        var subtotal=g.rows.reduce(function(sum,r){return sum+(Number(r[1])||0);},0);
+        g.names.forEach(function(name){
+          add('rule','');add('draw',name+' ('+subtotal.toFixed(2)+')');add('rule','');
+          var grid=add('pairs','');cell(grid,'Number','Amount',true);cell(grid,'Number','Amount',true);
+          g.rows.forEach(function(r){cell(grid,r[0],r[1],false);});
+        });
+      });
+      add('rule','');add('total',totalLine);add('rule','');
+      footer.forEach(function(line){add('footer',line);});
+      win.addEventListener('afterprint',function(){setTimeout(cleanup,1000);},{once:true});
+      await new Promise(function(done){setTimeout(done,200);});
+      win.focus();win.print();resolve(true);setTimeout(cleanup,300000);
+    }
+    render().catch(function(err){cleanup();reject(err);});
+  });
+}
+
 let submittingPrint = false;
 
 function submitPrint(){
@@ -5139,7 +5230,15 @@ hideTicketLoading();
         if(window.AndroidPrinter && typeof AndroidPrinter.printTicket === "function"){
           AndroidPrinter.printTicket(text);
         }else{
-          alert("Printer Android pa disponible");
+          return nblDesktopPrint(text).then(function(){
+            loadBillets();
+            resetAfterSend();
+          }).catch(function(err){
+            loadBillets();
+            resetAfterSend();
+            console.error(err);
+            alert("Tikè a anrejistre. Ale nan Billets pou re-enprime li.");
+          });
         }
 
         loadBillets();
@@ -5585,7 +5684,7 @@ function rePrintTicket(ticketId){
       if(window.AndroidPrinter && typeof AndroidPrinter.printTicket === "function"){
         AndroidPrinter.printTicket(text);
       }else{
-        alert("Printer Android pa disponible");
+        return nblDesktopPrint(text);
       }
     })
     .catch(function(err){

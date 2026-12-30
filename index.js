@@ -15,6 +15,22 @@ const multer = require("multer");
 
 
 const app = express();
+// NBL_SYSTEM_LOCK_V5
+app.use(async (req, res, next) => {
+  const p = req.path;
+  if ((req.method === "GET" && p === "/master/vendors") ||
+      (req.method === "POST" && (p === "/master/owner-account" || p === "/master/owner-account/logout"))) return next();
+  try {
+    if (Vendor.db.readyState !== 1) return res.status(503).json({ok:false,message:"Sistèm nan poko disponib."});
+    const owner = await Vendor.db.collection("nbl_master_owner_v3").findOne({_id:"owner-v3"},{projection:{closed:1}});
+    if (owner && owner.closed === true) {
+      res.set("Cache-Control", "no-store");
+      return res.status(503).json({ok:false,message:"Sistèm nan fèmen. Kontakte administrasyon an."});
+    }
+    next();
+  } catch (err) { return res.status(503).json({ok:false,message:"Sistèm nan poko disponib."}); }
+});
+
 const nblDevice = require("./nbl-device");
 
 if (!process.env.NBL_DEVICE_ENFORCE) {

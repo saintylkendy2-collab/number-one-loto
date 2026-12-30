@@ -2310,7 +2310,220 @@ router.post(
   }
 );
 
+// NBL_MASTER_OWNER_SAME_FORM_V4
+const nblOwnerCryptoV2 = require("node:crypto");
+const nblOwnerCookieV2 = "__Host-nbl_master_owner_v3";
+const nblOwnerCookieOpts = { path: "/", secure: true, httpOnly: true, sameSite: "strict" };
+const nblOwnerSessionMs = 4 * 60 * 60 * 1000;
+const nblOwnerRecord = "owner-v3";
+const nblOwnerStore = () => Vendor.db.collection("nbl_master_owner_v3");
+const nblOwnerDigest = value => nblOwnerCryptoV2.createHash("sha256").update(value).digest("hex");
+const nblOwnerRand = () => nblOwnerCryptoV2.randomBytes(32).toString("hex");
+const nblOwnerAttemptsV2 = new Map();
+let nblOwnerBusyV2 = 0;
+
+function nblOwnerKeyV2(password, salt) {
+  return new Promise((resolve, reject) => {
+    nblOwnerCryptoV2.scrypt(password, Buffer.from(salt, "hex"), 64,
+      { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 },
+      (err, value) => err ? reject(err) : resolve(value));
+  });
+}
+
+async function nblOwnerPasswordOK(password, owner) {
+  if (typeof password !== "string" || password.length < 1 || password.length > 256) return false;
+  const got = await nblOwnerKeyV2(password, owner.salt);
+  const expected = Buffer.from(owner.passwordHash, "hex");
+  return got.length === expected.length && nblOwnerCryptoV2.timingSafeEqual(got, expected);
+}
+
+function nblOwnerManagementCodeOK(input) {
+  const secret = process.env.NBL_DEVICE_ADMIN_SECRET || "";
+  return secret.length >= 32 && typeof input === "string" && input.length <= 1024 &&
+    nblOwnerCryptoV2.timingSafeEqual(
+      Buffer.from(nblOwnerDigest(input.trim()), "hex"),
+      Buffer.from(nblOwnerDigest(secret), "hex")
+    );
+}
+
+const nblOwnerPinValid = pin => typeof pin === "string" && /^[0-9]{4,8}$/.test(pin);
+
+async function nblOwnerPinOK(pin, owner) {
+  if (!nblOwnerPinValid(pin)) return false;
+  const key = await nblOwnerKeyV2(pin, owner.pinSalt);
+  const stored = Buffer.from(owner.pinHash, "hex");
+  return key.length === stored.length && nblOwnerCryptoV2.timingSafeEqual(key, stored);
+}
+
+function nblOwnerSessionProof(req) {
+  const field = String(req.headers.cookie || "").split(";").map(s => s.trim())
+    .find(s => s.startsWith(nblOwnerCookieV2 + "="));
+  const raw = field ? field.slice(nblOwnerCookieV2.length + 1) : "";
+  return /^[a-f0-9]{64}$/.test(raw) ? nblOwnerDigest(raw) : "";
+}
+
+async function nblOwnerGetSession(req) {
+  const proof = nblOwnerSessionProof(req);
+  if (!proof) return null;
+  return nblOwnerStore().findOne({ _id: nblOwnerRecord,
+    sessions: { $elemMatch: { proof, expiresAt: { $gt: new Date() } } }
+  });
+}
+
+function nblOwnerJsonOnly(req, res) {
+  res.set("Cache-Control", "no-store");
+  return req.is("application/json") && req.get("Sec-Fetch-Site") !== "cross-site";
+}
+
+function nblOwnerAllowAttempt(req) {
+  const now = Date.now();
+  for (const [key, item] of nblOwnerAttemptsV2) {
+    if (item.until <= now) nblOwnerAttemptsV2.delete(key);
+  }
+  const ip = String(req.ip || "");
+  const item = nblOwnerAttemptsV2.get(ip) || { count: 0, until: now + 60000 };
+  if (nblOwnerBusyV2 >= 2 || item.count >= 8 ||
+      (!nblOwnerAttemptsV2.has(ip) && nblOwnerAttemptsV2.size >= 256)) return false;
+  item.count++;
+  nblOwnerAttemptsV2.set(ip, item);
+  return true;
+}
+
+function nblOwnerResponse(res, status, message) {
+  return res.status(status).json({ ok: status < 400, message });
+}
+
+router.post("/master/owner-account", express.json({ limit: "6kb" }), async (req, res) => {
+  if (!nblOwnerJsonOnly(req, res)) return nblOwnerResponse(res, 403, "Demann sa a pa otorize.");
+  const { mode, username, password, setup, pin, newPin } = req.body || {};
+  if (!["login", "setup", "change", "pin", "lock"].includes(mode))
+    return nblOwnerResponse(res, 400, "Aksyon sa a pa valab.");
+  if (mode !== "pin" && mode !== "lock" &&
+      (typeof username !== "string" || !/^[a-zA-Z0-9_.@-]{3,64}$/.test(username) ||
+       typeof password !== "string" || password.length > 256 ||
+       (password.length < (mode === "login" ? 1 : 14) && !(mode === "change" && password === "")))) {
+    return nblOwnerResponse(res, 400, "Verifye username ak modpas la. Nouvo modpas dwe gen omwen 14 karaktè.");
+  }
+  if (mode !== "login" && (!nblOwnerPinValid(pin) || (mode === "pin" && !nblOwnerPinValid(newPin))))
+    return nblOwnerResponse(res, 400, "PIN lan dwe gen 4 a 8 chif.");
+  if (!nblOwnerAllowAttempt(req)) return nblOwnerResponse(res, 429, "Tann yon minit epi eseye ankò.");
+  nblOwnerBusyV2++;
+  try {
+    const collection = nblOwnerStore();
+    if (mode === "setup") {
+      if (!nblOwnerManagementCodeOK(setup)) {
+        return nblOwnerResponse(res, 403, "Kòd jesyon aparèy la pa bon oswa li poko konfigire.");
+      }
+      if (await collection.findOne({ _id: nblOwnerRecord }, { projection: { _id: 1 } }))
+        return nblOwnerResponse(res, 409, "Kont pwopriyetè a deja kreye.");
+      const salt = nblOwnerCryptoV2.randomBytes(16).toString("hex");
+      const passwordHash = (await nblOwnerKeyV2(password, salt)).toString("hex");
+      const pinSalt = nblOwnerCryptoV2.randomBytes(16).toString("hex");
+      const pinHash = (await nblOwnerKeyV2(pin, pinSalt)).toString("hex");
+      try {
+        await collection.insertOne({ _id: nblOwnerRecord, username, salt, passwordHash, pinSalt, pinHash,
+          revision: nblOwnerRand(), sessions: [] });
+      } catch (error) {
+        if (error.code === 11000) return nblOwnerResponse(res, 409, "Kont pwopriyetè a deja kreye.");
+        throw error;
+      }
+      return nblOwnerResponse(res, 200, "Kont lan kreye. Konekte ak username ak modpas ou.");
+    }
+    if (mode === "change" || mode === "pin" || mode === "lock") {
+      const owner = await nblOwnerGetSession(req);
+      if (!owner) return nblOwnerResponse(res, 401, "Konekte kòm pwopriyetè ankò.");
+      const now = Date.now();
+      const bucket = Math.floor(now / 900000);
+      const id = "pin-attempt-" + bucket;
+      let attempts;
+      try {
+        await collection.deleteMany({ kind: "pinAttempt", expiresAt: { $lt: new Date(now) } });
+        attempts = await collection.findOneAndUpdate({ _id: id }, {
+          $inc: { count: 1 }, $setOnInsert: { kind: "pinAttempt", expiresAt: new Date((bucket + 2) * 900000) }
+        }, { upsert: true, returnDocument: "after" });
+      } catch (error) {
+        if (error.code === 11000) return nblOwnerResponse(res, 429, "Tann yon ti moman epi eseye ankò.");
+        throw error;
+      }
+      const count = (attempts?.value ?? attempts)?.count;
+      if (!Number.isSafeInteger(count) || count > 12)
+        return nblOwnerResponse(res, 429, "Twòp tantativ PIN. Tann jiska 15 minit.");
+      if (!await nblOwnerPinOK(pin, owner))
+        return nblOwnerResponse(res, 403, "PIN aktyèl la pa bon.");
+
+      const filter = { _id: nblOwnerRecord, revision: owner.revision,
+        sessions: { $elemMatch: { proof: nblOwnerSessionProof(req), expiresAt: { $gt: new Date() } } }
+      };
+      if (mode === "lock") {
+        if (typeof req.body.closed !== "boolean") return nblOwnerResponse(res, 400, "Chwa pa valab.");
+        const result = await collection.updateOne(filter, { $set: { closed: req.body.closed, revision: nblOwnerRand() } });
+        return result.matchedCount ? nblOwnerResponse(res, 200, "Eta sistèm nan sove.") : nblOwnerResponse(res, 409, "Konekte ankò.");
+      }
+      if (mode === "pin") {
+        const pinSalt = nblOwnerCryptoV2.randomBytes(16).toString("hex");
+        const pinHash = (await nblOwnerKeyV2(newPin, pinSalt)).toString("hex");
+        const result = await collection.updateOne(filter, { $set: { pinSalt, pinHash, revision: nblOwnerRand() } });
+        return result.matchedCount
+          ? nblOwnerResponse(res, 200, "Nouvo PIN lan sove.")
+          : nblOwnerResponse(res, 409, "Konekte kòm pwopriyetè ankò.");
+      }
+      const salt = password ? nblOwnerCryptoV2.randomBytes(16).toString("hex") : owner.salt;
+      const passwordHash = password ? (await nblOwnerKeyV2(password, salt)).toString("hex") : owner.passwordHash;
+      const result = await collection.updateOne(filter,
+        { $set: { username, salt, passwordHash, revision: nblOwnerRand(), sessions: [] } });
+      if (!result.matchedCount) return nblOwnerResponse(res, 409, "Konekte kòm pwopriyetè ankò.");
+      res.clearCookie(nblOwnerCookieV2, nblOwnerCookieOpts);
+      return nblOwnerResponse(res, 200, "Chanjman an sove. Konekte ak nouvo enfòmasyon yo.");
+    }
+
+    const owner = await collection.findOne({ _id: nblOwnerRecord, username });
+    if (!owner || !await nblOwnerPasswordOK(password, owner))
+      return nblOwnerResponse(res, 401, "Username oswa modpas pwopriyetè a pa bon.");
+    const token = nblOwnerRand();
+    const session = { proof: nblOwnerDigest(token), expiresAt: new Date(Date.now() + nblOwnerSessionMs) };
+    const result = await collection.updateOne({ _id: nblOwnerRecord, revision: owner.revision },
+      { $push: { sessions: { $each: [session], $slice: -24 } } });
+    if (!result.matchedCount) return nblOwnerResponse(res, 409, "Konekte kòm pwopriyetè ankò.");
+    res.cookie(nblOwnerCookieV2, token, { ...nblOwnerCookieOpts, maxAge: nblOwnerSessionMs });
+    return nblOwnerResponse(res, 200, "");
+  } catch (error) {
+    console.error("NBL owner account:", error.message);
+    return nblOwnerResponse(res, 500, "Operasyon an pa pase. Eseye ankò.");
+  } finally {
+    nblOwnerBusyV2--;
+  }
+});
+
+router.post("/master/owner-account/logout", (req, res) => {
+  if (!nblOwnerJsonOnly(req, res)) return nblOwnerResponse(res, 403, "Demann sa a pa otorize.");
+  const proof = nblOwnerSessionProof(req);
+  return Promise.resolve().then(async () => {
+    if (proof) await nblOwnerStore().updateOne({ _id: nblOwnerRecord },
+      { $pull: { sessions: { proof } } });
+    res.clearCookie(nblOwnerCookieV2, nblOwnerCookieOpts);
+    return nblOwnerResponse(res, 200, "");
+  }).catch(() => nblOwnerResponse(res, 500, "Dekoneksyon an pa pase."));
+});
+
 router.get("/master/vendors", async (req, res) => {
+  let nblOwnerOnThisPage = false;
+  let nblOwnerClosedOnPage = false;
+  let nblOwnerNameOnThisPage = "";
+  let nblOwnerCanSetupOnPage = false;
+  res.set("Cache-Control", "no-store");
+  try {
+    const owner = await nblOwnerStore().findOne({ _id: nblOwnerRecord }, { projection: { username: 1, closed: 1 } });
+    if (owner) {
+      nblOwnerNameOnThisPage = owner.username;
+      nblOwnerClosedOnPage = owner.closed === true;
+      if (nblOwnerSessionProof(req)) nblOwnerOnThisPage = Boolean(await nblOwnerGetSession(req));
+    } else {
+      nblOwnerCanSetupOnPage = String(process.env.NBL_DEVICE_ADMIN_SECRET || "").length >= 32;
+    }
+  } catch (error) {
+    console.error("NBL owner session:", error.message);
+  }
+
 
   const appConfig =
     await AppConfig.findOne({ key: "main" }).lean()
@@ -3075,6 +3288,8 @@ tbody tr:nth-child(even){background:#313652;}
     <span>Configuración</span><span>></span>
   </div>
   <div id="configMenu" class="submenu-box">
+  <div class="submenu-item" id="nblOwnerMenuV2" style="display:none;" onclick="nblOwnerPanelV2('change')"><span>Kont Propriété</span></div>
+  ${nblOwnerCanSetupOnPage ? '<div class="submenu-item" onclick="nblOwnerPanelV2(&quot;setup&quot;)"><span>Kreye kont pwopriyetè</span></div>' : ""}
   <div class="submenu-item" onclick="goPage('grupos')">Grupo</div>
 
   <div class="submenu-item" onclick="openVentasGlobalPage()">
@@ -3139,7 +3354,7 @@ tbody tr:nth-child(even){background:#313652;}
   </div>
 
   <div class="side-menu-section">DESCONECTAR</div>
-<div class="side-menu-item" onclick="window.location='/master/vendors'"><span>Salir</span></div>
+<div class="side-menu-item" onclick="nblMasterLogoutV2()"><span>Salir</span></div>
 </div>
 <div class="app-page hidden" id="appPage">
   <div class="topbar">
@@ -8637,6 +8852,129 @@ function getSecurityPin(){
   return localStorage.getItem("securityPin") || "1234";
 }
 
+const nblOwnerInMasterV2 = ${nblOwnerOnThisPage};
+const nblOwnerClosedV5 = ${nblOwnerClosedOnPage};
+const nblOwnerNameV2 = ${JSON.stringify(nblOwnerNameOnThisPage)};
+
+let nblOwnerLoadingV4 = false;
+
+async function nblOwnerFromLoginV4(username, password) {
+  if (nblOwnerLoadingV4 || !password) return;
+  nblOwnerLoadingV4 = true;
+  try {
+    const response = await fetch("/master/owner-account", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ mode: "login", username, password }), cache: "no-store"
+    });
+    const data = await response.json();
+    if (response.ok && data.ok) window.location.reload();
+    else alert(data.message || "Login incorrect");
+  } catch (_) {
+    alert("Pa ka kontakte sèvè a.");
+  } finally {
+    nblOwnerLoadingV4 = false;
+  }
+}
+
+function nblOwnerPanelV2(mode) {
+  if ((mode === "change" || mode === "pin") && !nblOwnerInMasterV2) return;
+  const previous = byId("nblOwnerDialogV2");
+  if (previous) previous.remove();
+  const back = document.createElement("div");
+  back.id = "nblOwnerDialogV2";
+  back.style.cssText = "position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:20px;";
+  const title = {setup:"Kreye kont pwopriyetè", change:"Kont Pwopriyetè", pin:"Changer PIN"}[mode];
+  const pinInput = (label, name) => '<label>' + label +
+    '<input class="login-input" name="' + name + '" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required maxlength="8" /></label>';
+  back.innerHTML = '<div class="login-card" style="width:100%;max-width:430px;max-height:90vh;overflow:auto;" role="dialog" aria-modal="true" aria-label="Pwopriyetè">' +
+    '<h2 style="margin:0 0 16px;font-size:20px;">' + title + '</h2>' +
+    '<form id="nblOwnerFormV2">' +
+    (mode === "setup" ? '<label>Kòd jesyon aparèy<input class="login-input" name="setup" type="password" required autocomplete="off" maxlength="1024" /></label>' : "") +
+    (mode === "pin" ? "" :
+      '<label>' + (mode === "change" ? "Nuevo username" : "Username") +
+      '<input class="login-input" name="username" required autocomplete="username" autocapitalize="none" maxlength="64" /></label>' +
+      '<label>' + (mode === "login" ? "Modpas" : mode === "change" ? "Nuevo password (kite vid pou kenbe modpas la)" : "Nouvo modpas") +
+      '<input class="login-input" name="password" type="password" ' + (mode === "change" ? "" : "required ") +
+      'maxlength="256" autocomplete="' + (mode === "login" ? "current-password" : "new-password") + '" /></label>' +
+      (mode === "setup" ? '<label>Konfime modpas<input class="login-input" name="confirm" type="password" required maxlength="256" autocomplete="new-password" /></label>' : "")) +
+    pinInput(mode === "setup" ? "Chwazi PIN sekirite ou" : "PIN actuel", "pin") +
+    (mode === "pin" ? pinInput("Nouveau PIN", "newPin") : "") +
+    '<p id="nblOwnerNoticeV2" role="status"></p>' +
+    '<button class="login-btn" type="submit">' + (mode === "pin" ? "Sove PIN" : "Guardar cuenta") + '</button>' +
+    '</form><div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px;">' +
+    (mode === "setup" ? "" : '<button type="button" id="nblOwnerOtherV2">' +
+      ({change:"Changer PIN",pin:"Retounen nan kont"})[mode] + '</button>') +
+    (mode === "change" ? '<button type="button" id="nblOwnerLockV5">Fèmen / Ouvè (' + (nblOwnerClosedV5 ? 'Fèmen' : 'Ouvè') + ')</button>' : '') +
+    '<button type="button" id="nblOwnerCloseV2">Fèmen</button></div></div>';
+  document.body.appendChild(back);
+  const form = byId("nblOwnerFormV2");
+  const notice = byId("nblOwnerNoticeV2");
+  if (mode === "change") form.elements.namedItem("username").value = nblOwnerNameV2;
+  const nblOwnerOtherV4 = byId("nblOwnerOtherV2");
+  if (nblOwnerOtherV4) nblOwnerOtherV4.onclick = () => nblOwnerPanelV2(mode === "change" ? "pin" : "change");
+  const lockButton = byId("nblOwnerLockV5");
+  if (lockButton) lockButton.onclick = async () => {
+    const pin = form.elements.namedItem("pin").value;
+    if (!/^[0-9]{4,8}$/.test(pin)) { notice.textContent = "Antre PIN aktyèl la."; return; }
+    if (!confirm(nblOwnerClosedV5 ? "Reouvè sistèm nan?" : "Fèmen sistèm nan pou tout kliyan ak vandè?")) return;
+    lockButton.disabled = true;
+    try {
+      const r = await fetch("/master/owner-account", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:"lock",pin,closed:!nblOwnerClosedV5})});
+      const data = await r.json();
+      if (r.ok && data.ok) window.location.reload(); else notice.textContent = data.message;
+    } catch (_) { notice.textContent = "Pa ka kontakte sèvè a."; }
+    finally { lockButton.disabled = false; }
+  };
+  byId("nblOwnerCloseV2").onclick = () => back.remove();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(form));
+    if (mode === "setup" && fields.password !== fields.confirm) {
+      notice.textContent = "De modpas yo pa menm.";
+      return;
+    }
+    delete fields.confirm;
+    fields.mode = mode;
+    if (fields.username) fields.username = fields.username.trim();
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+      const response = await fetch("/master/owner-account", {
+        method: "POST", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify(fields), cache: "no-store"
+      });
+      const data = await response.json();
+      if (response.ok && data.ok) {
+        if (mode === "setup") {
+          alert(data.message);
+          window.location = "/master/vendors";
+        } else if (mode === "pin") {
+          form.reset();
+          notice.textContent = data.message;
+        } else {
+          if (mode === "change") alert(data.message);
+          window.location.reload();
+        }
+      } else notice.textContent = data.message || "Operasyon an pa pase.";
+    } catch (_) {
+      notice.textContent = "Pa ka kontakte sèvè a.";
+    } finally {
+      submit.disabled = false;
+    }
+  };
+}
+
+async function nblMasterLogoutV2() {
+  if (!nblOwnerInMasterV2) { window.location = "/master/vendors"; return; }
+  try {
+    const r = await fetch("/master/owner-account/logout", {
+      method: "POST", headers: {"Content-Type":"application/json"}, body: "{}"
+    });
+    if (!r.ok) throw new Error("Logout failed");
+    window.location = "/master/vendors";
+  } catch (_) { alert("Dekoneksyon an pa pase. Eseye ankò."); }
+}
+
 function loginMaster() {
   const user = byId("username");
   const pass = byId("password");
@@ -8648,6 +8986,8 @@ function loginMaster() {
   const u = user.value.trim();
   const p = pass.value.trim();
 
+  if (nblOwnerNameV2 && u === nblOwnerNameV2) return nblOwnerFromLoginV4(u, p);
+  if (nblOwnerClosedV5) { alert("Sistèm nan fèmen."); return; }
   if (u === getMasterUser() && p === getMasterPass()) {
     loginPage.style.display = "none";
     appPage.classList.remove("hidden");
@@ -8658,6 +8998,8 @@ function loginMaster() {
     loadBalanceReport();
 
     goPage("ventas");
+  } else if (nblOwnerNameV2 && u === nblOwnerNameV2) {
+    return nblOwnerFromLoginV4(u, p);
   } else {
     alert("Login incorrect");
   }
@@ -8979,6 +9321,18 @@ function renderLimitesEstadisticas(){
         '</div>' +
       '</div>';
   }).join("");
+}
+
+if (nblOwnerInMasterV2) {
+  byId("loginPage").style.display = "none";
+  byId("appPage").classList.remove("hidden");
+  byId("appPage").style.display = "block";
+  byId("menu-cuenta").style.display = "none";
+  byId("nblOwnerMenuV2").style.display = "";
+  loadVendorsFromServer();
+  loadVentasReport();
+  loadBalanceReport();
+  goPage("ventas");
 }
 
 </script>

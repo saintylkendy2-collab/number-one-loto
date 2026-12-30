@@ -2401,8 +2401,8 @@ router.post("/master/owner-account", express.json({ limit: "6kb" }), async (req,
   if (mode !== "pin" && mode !== "lock" &&
       (typeof username !== "string" || !/^[a-zA-Z0-9_.@-]{3,64}$/.test(username) ||
        typeof password !== "string" || password.length > 256 ||
-       (password.length < (mode === "login" ? 1 : 14) && !(mode === "change" && password === "")))) {
-    return nblOwnerResponse(res, 400, "Verifye username ak modpas la. Nouvo modpas dwe gen omwen 14 karaktè.");
+       (mode !== "login" && !/^[0-9]{4}$/.test(password) && !(mode === "change" && password === "")))) {
+    return nblOwnerResponse(res, 400, "Verifye username ak modpas la. Nouvo modpas dwe gen egzakteman 4 chif.");
   }
   if (mode !== "login" && (!nblOwnerPinValid(pin) || (mode === "pin" && !nblOwnerPinValid(newPin))))
     return nblOwnerResponse(res, 400, "PIN lan dwe gen 4 a 8 chif.");

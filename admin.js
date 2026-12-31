@@ -3568,7 +3568,7 @@ tbody tr:nth-child(even){background:#313652;}
 </div>
 
  <div id="limitesAjustesPage" class="page-block hidden">
-  <div class="page-title">Configurar Límites</div>
+  <div class="page-title" id="groupLimitTitle">Configurar Límites</div><button id="groupLimitBack" class="mini-btn" style="display:none" onclick="goPage('grupos')">← Grupos</button>
 
   <div class="action-row">
     <button class="editor-top-btn save" onclick="saveLimitesAjustes()">💾 Guardar</button>
@@ -5455,7 +5455,22 @@ async function deleteSorteo(loteria){
 
 let ventasPageNavigation = 0;
 
-async function goPage(page){
+// NBL_GROUP_LIMITS_V1
+let groupLimitScope = "";
+let groupLimitReady = false;
+function groupLimitUrl(){ return groupLimitScope ? "/api/group-limits-v1/" + encodeURIComponent(groupLimitScope) : "/api/limites-ajustes"; }
+function openGrupoLimites(index){
+  const g = grupos[index];
+  if (!g || !/^[a-f0-9]{24}$/i.test(String(g._id))) return alert("Grupo pa jwenn");
+  goPage("limites_ajustes", g);
+}
+async function goPage(page, limitGroup){
+  groupLimitScope = page === "limites_ajustes" && limitGroup ? String(limitGroup._id) : "";
+  groupLimitReady = false;
+  const title = byId("groupLimitTitle");
+  if(title) title.textContent = groupLimitScope ? "Configurar Límites — " + limitGroup.nombre : "Configurar Límites";
+  const back = byId("groupLimitBack");
+  if(back) back.style.display = groupLimitScope ? "" : "none";
   hideAllMasterPages();
   const navigation = ventasPageNavigation;
   currentPage = page;
@@ -7572,6 +7587,7 @@ function renderGruposTable(){
       ) +
       '<button class="mini-btn danger" onclick="deleteGrupoByIndex(' + index + ')">🗑</button>' +
       '<button type="button" class="mini-btn" style="font-size:14px" onclick="openGrupoVentas(' + index + ')">Aksè Ventas</button>' +
+      '<button type="button" class="mini-btn" style="font-size:14px" onclick="openGrupoLimites(' + index + ')">Límites</button>' +
       '</td>' +
       '</tr>';
   });
@@ -7893,10 +7909,14 @@ box.innerHTML = html;
 }
 
 async function loadLimitesAjustes(){
-  const res = await fetch("/api/limites-ajustes");
+  groupLimitReady = false;
+  const scopeUrl = groupLimitUrl();
+  const navigation = ventasPageNavigation;
+  const res = await fetch(scopeUrl);
   const data = await res.json();
 
-  if(!data.ok) return;
+  if(navigation !== ventasPageNavigation || scopeUrl !== groupLimitUrl()) return;
+  if(!data.ok) return alert(data.message || "Erreur limites");
 
   const l = data.limites || {};
 
@@ -7916,6 +7936,7 @@ async function loadLimitesAjustes(){
   try{
     const lotRes = await fetch("/api/loterias");
     const lotRows = await lotRes.json();
+    if(navigation !== ventasPageNavigation || scopeUrl !== groupLimitUrl()) return;
     const select = byId("limLotSelect");
     select.innerHTML = '<option value="">Seleccionar lotería</option>';
 
@@ -7928,8 +7949,10 @@ async function loadLimitesAjustes(){
     console.error("Erreur load loterías:", err);
   }
 
+  if(navigation !== ventasPageNavigation || scopeUrl !== groupLimitUrl()) return;
   renderLimiteNumeros();
   renderBloqueoNumeros();
+  groupLimitReady = true;
 }
 
 function removeBloqueoNumero(i){
@@ -7938,6 +7961,7 @@ function removeBloqueoNumero(i){
 }
 
 async function saveLimitesAjustes(){
+  if(!groupLimitReady) return alert("Tanpri tann limit yo chaje.");
   try{
 
     const payload = {
@@ -7951,7 +7975,7 @@ limitesPorLoteria,
       bloqueoNumeros
     };
 
-    const res = await fetch("/api/limites-ajustes", {
+    const res = await fetch(groupLimitUrl(), {
       method:"POST",
       headers:{
         "Content-Type":"application/json"

@@ -1033,6 +1033,46 @@ function money(v){
   });
 }
 
+// NBL_GROUP_LIMITS_V1
+const groupLimitStore = () => Grupo.db.collection("nbl_group_limits_v1");
+async function effectiveGroupLimits(vendor) {
+  const name = vendor && (vendor.zona || vendor.groupe);
+  if (name) {
+    const group = await Grupo.findOne({nombre:name}).lean();
+    if (group) {
+      const saved = await groupLimitStore().findOne({_id:String(group._id)});
+      if (saved) return saved.limites;
+    }
+  }
+  return (await Limites.findOne().lean()) || limitesAjustes || {};
+}
+app.get("/api/group-limits-v1/:id", async (req,res) => {
+  try {
+    const id = req.params.id;
+    if (!/^[a-f0-9]{24}$/i.test(id) || !await Grupo.findById(id).lean()) return res.status(404).json({ok:false,message:"Grupo pa jwenn"});
+    const saved = await groupLimitStore().findOne({_id:id});
+    const limites = saved ? saved.limites : ((await Limites.findOne().lean()) || limitesAjustes || {});
+    res.json({ok:true,limites});
+  } catch(e) { res.status(500).json({ok:false,message:"Erreur limites"}); }
+});
+app.post("/api/group-limits-v1/:id", async (req,res) => {
+  try {
+    const id = req.params.id;
+    if (!/^[a-f0-9]{24}$/i.test(id) || !await Grupo.findById(id).lean()) return res.status(404).json({ok:false,message:"Grupo pa jwenn"});
+    const limites = {};
+    for (const k of ["borlette","mariage","loto3","loto4","loto5"]) {
+      const n = Number(req.body[k] || 0);
+      if (!Number.isFinite(n) || n < 0) return res.status(400).json({ok:false,message:"Limit pa valid"});
+      limites[k] = n;
+    }
+    for (const k of ["limitesPorLoteria","limiteNumeros","bloqueoNumeros"]) {
+      if (!Array.isArray(req.body[k])) return res.status(400).json({ok:false,message:"Limit pa valid"});
+      limites[k] = req.body[k];
+    }
+    await groupLimitStore().updateOne({_id:id},{$set:{limites}},{upsert:true});
+    res.json({ok:true});
+  } catch(e) { res.status(500).json({ok:false,message:"Erreur limites"}); }
+});
 function limitForLoterie(limites, loterie, type, globalLimit){
   const rows = Array.isArray(limites.limitesPorLoteria)
     ? limites.limitesPorLoteria : [];
@@ -1077,10 +1117,7 @@ if (credit <= 0) {
   });
 }
 
-    const limites =
-  (await Limites.findOne().lean()) ||
-  limitesAjustes ||
-  {};
+    const limites = await effectiveGroupLimits(vendor);
 
     const bloques = Array.isArray(limites.bloqueoNumeros) ? limites.bloqueoNumeros : [];
 
@@ -1812,10 +1849,7 @@ if (
       return res.status(400).json({ ok: false, message: "Jwèt yo pa valid" });
     }
 
-const limites =
-  (await Limites.findOne().lean()) ||
-  limitesAjustes ||
-  {};
+const limites = await effectiveGroupLimits(await Vendor.findOne({id:sellerId}).lean());
 const bloques = Array.isArray(limites.bloqueoNumeros)
   ? limites.bloqueoNumeros
   : [];
@@ -7732,6 +7766,39 @@ function cancelTicketLoading(){
 }
 
 
+
+/* NBL_PHYSICAL_KEYBOARD_V1 */
+(function(){
+  document.addEventListener("keydown", function(e){
+    if (typeof window.AndroidPrinter !== "undefined" || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) return;
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+    var page = document.getElementById("salePage");
+    if (!page || !page.classList.contains("active")) return;
+    if (e.target && e.target.closest && e.target.closest("input,textarea,select,button,[contenteditable]:not([contenteditable=false])")) return;
+    function visible(id){
+      var el = document.getElementById(id);
+      return el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+    }
+    if (["loadingTicket","jeuMenuOverlay","groupMenuOverlay","billetsStatusOverlay","nblWhatsAppReceipt","drawerOverlay"].some(visible)) return;
+    var modal = document.getElementById("loterieModal");
+    var choosing = modal && modal.classList.contains("show");
+    var overlay = document.getElementById("overlay");
+    if (overlay && overlay.classList.contains("show") && !choosing) return;
+    var k = e.key;
+    if (e.code === "NumpadMultiply") k = "*";
+    if (e.code === "NumpadDecimal" && k === ",") k = ".";
+    if (choosing && k !== "Enter") return;
+    if (visible("choicePanel") && k !== "Enter") return;
+    if (k === "*" || k === "Enter" || k === "Backspace" || "0123456789+-/.".indexOf(k) >= 0 && k.length === 1){
+      e.preventDefault();
+      if (e.repeat && (k === "*" || k === "Enter")) return;
+      if (k === "*") submitPrint();
+      else if (k === "Enter") handleEnter();
+      else if (k === "Backspace") backspaceKey();
+      else press(k);
+    }
+  });
+})();
 </script>
 
 <div id="loadingTicket" style="

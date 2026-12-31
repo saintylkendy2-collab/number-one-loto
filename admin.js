@@ -8164,7 +8164,28 @@ async function openVentasDetalle(mode){
       '</div>' +
     '</div>';
 
-  fillVentasDetalleSelects();
+  // NBL_FILTRE_GRUPO_V2
+  const grupoSelect = byId("detZona");
+  let detailGroups = [];
+  let detailGroupsError = false;
+  try {
+    const groupResponse = await fetch("/api/grupos", {cache:"no-store"});
+    if(!groupResponse.ok) throw new Error("HTTP " + groupResponse.status);
+    detailGroups = await groupResponse.json();
+    if(!Array.isArray(detailGroups)) throw new Error("Invalid groups");
+  } catch(err) {
+    console.error(err);
+    detailGroups = [];
+    detailGroupsError = true;
+  }
+  if(!grupoSelect || byId("detZona") !== grupoSelect || currentPage !== "ventas_" + currentVentasMode) return;
+  fillVentasDetalleSelects(detailGroups);
+  if(detailGroupsError){
+    const opt = makeOption("", "Erreur groupes - reouvrez la page");
+    opt.disabled = true;
+    grupoSelect.appendChild(opt);
+    opt.selected = true;
+  }
   loadVentasDetalleFechas();
 
   [
@@ -8204,7 +8225,7 @@ if(currentVentasMode === "numero"){
   closeSideMenu();
 }
 
-function fillVentasDetalleSelects(){
+function fillVentasDetalleSelects(detailGroups = []){
   const zona = byId("detZona");
   const vendor = byId("detVendor");
   const loteria = byId("detLoteria");
@@ -8212,9 +8233,9 @@ function fillVentasDetalleSelects(){
   if(zona){
     zona.innerHTML = '<option value="">- GRUPO -</option>';
 
-    gruposList.forEach(function(g){
-      const name = safe(g.nombre || g);
-      zona.innerHTML += '<option value="' + name + '">' + name + '</option>';
+    detailGroups.forEach(function(g){
+      const name = safe(g && typeof g === "object" ? g.nombre : g).trim();
+      if(name) zona.appendChild(makeOption(name, name));
     });
   }
 

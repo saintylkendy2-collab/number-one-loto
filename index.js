@@ -5152,6 +5152,7 @@ async function saveCurrentTicket(channel){
 
   try {
     const response = await fetch("/api/tickets", {
+      credentials: "same-origin",
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(demande)

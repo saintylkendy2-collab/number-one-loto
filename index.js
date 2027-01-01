@@ -5600,8 +5600,8 @@ function closeOptions(){
 
  if(sheet) sheet.classList.remove("open");
 
- var drawerOpen = document.getElementById("drawer")?.classList.contains("open");
- var modalOpen = document.getElementById("loterieModal")?.classList.contains("show");
+ var drawerOpen = document.getElementById("drawer") && document.getElementById("drawer").classList.contains("open");
+ var modalOpen = document.getElementById("loterieModal") && document.getElementById("loterieModal").classList.contains("show");
 
  if(!drawerOpen && !modalOpen && overlay){
    overlay.classList.remove("show");

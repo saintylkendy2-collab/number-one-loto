@@ -5217,6 +5217,7 @@ function nblDesktopPrint(text){
 
 let submittingPrint = false;
 
+/* NBL_WEBVIEW_UNIFIED_V1 */
 function submitPrint(){
 
   if(submittingPrint) return;
@@ -5244,8 +5245,9 @@ hideTicketLoading();
       "/print?ticketId=" + encodeURIComponent(ticket.id) +
       "&sellerId=" + encodeURIComponent(sellerId);
 
-    fetch(printUrl)
+    fetch(printUrl, { credentials: "same-origin" })
       .then(function(r){
+        if(!r.ok) throw new Error("HTTP " + r.status);
         return r.text();
       })
       .then(function(html){
@@ -5269,19 +5271,18 @@ hideTicketLoading();
         loadBillets();
         resetAfterSend();
       })
-      .catch(function(err){
+      .then(function(){
+        setTimeout(function(){ submittingPrint = false; hideTicketLoading(); }, 1500);
+      }, function(err){
+        submittingPrint = false;
+        hideTicketLoading();
         console.error(err);
-        alert("Erreur impression");
-      })
-      .finally(function(){
-        setTimeout(function(){
-          submittingPrint = false;
-          hideTicketLoading();
-        }, 1500);
+        alert("Tikè a anrejistre. Ale nan Billets pou re-enprime li.");
       });
 
   }).catch(function(err){
     submittingPrint = false;
+    hideTicketLoading();
     console.error(err);
     alert("Erreur impression");
   });
@@ -5664,6 +5665,7 @@ function loadBillets(){
  var dateParam = "&date=" + encodeURIComponent(nblBilletsSelectedDate || nblVendorNY().iso);
 
  fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets?ts=" + Date.now() + dateParam, {
+  credentials: "same-origin",
   cache: "no-store"
 })
  .then(function(res){ return res.json(); })
@@ -5698,9 +5700,10 @@ function rePrintTicket(ticketId){
     "/print?ticketId=" + encodeURIComponent(ticketId) +
     "&sellerId=" + encodeURIComponent(sellerId);
 
-  fetch(printUrl)
+  fetch(printUrl, { credentials: "same-origin" })
     .then(function(r){
-      return r.text();
+      if(!r.ok) throw new Error("HTTP " + r.status);
+        return r.text();
     })
     .then(function(html){
       var doc = new DOMParser().parseFromString(html, "text/html");
